@@ -27,6 +27,7 @@ import org.apache.flink.api.connector.sink2.Committer;
 import org.apache.flink.api.connector.sink2.CommitterInitContext;
 import org.apache.flink.connector.base.DeliveryGuarantee;
 import org.apache.flink.connector.jdbc.JdbcExactlyOnceOptions;
+import org.apache.flink.connector.jdbc.JdbcExecutionOptions;
 import org.apache.flink.connector.jdbc.core.datastream.sink.JdbcSink;
 import org.apache.flink.connector.jdbc.core.datastream.sink.JdbcSinkBuilder;
 import org.apache.flink.connector.jdbc.datasource.connections.xa.PoolingXaConnectionProvider;
@@ -403,6 +404,8 @@ class JdbcCommitterTest implements DerbyTestBase {
                 new JdbcSinkBuilder<BooksTable.BookEntry>()
                         .withQueryStatement(
                                 TEST_TABLE.getInsertIntoQuery(), TEST_TABLE.getStatementBuilder())
+                        .withExecutionOptions(
+                                JdbcExecutionOptions.builder().withMaxRetries(0).build())
                         .buildExactlyOnce(
                                 JdbcExactlyOnceOptions.defaults(),
                                 getMetadata().getXaSourceSupplier());

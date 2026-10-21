@@ -512,7 +512,7 @@ An upsert statement avoids the duplicates if the rerun produces the same keys. A
 
 **ATTENTION:** The exactly-once sink requires `JdbcExecutionOptions.maxRetries` to be set to `0`.
 The default is `3`, so set it explicitly with `JdbcExecutionOptions.builder().withMaxRetries(0)`;
-otherwise the sink fails at startup.
+otherwise building the sink fails.
 
 ### `XADataSource` examples
 PostgreSQL `XADataSource` example:

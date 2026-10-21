@@ -136,7 +136,11 @@ public class JdbcWriter<IN>
         }
     }
 
-    /** Rejects execution options an exactly-once writer cannot run with. */
+    /**
+     * Rejects execution options an exactly-once writer cannot run with. {@code JdbcSinkBuilder}
+     * calls this on the client, the writer calls it again for a {@code JdbcSink} that was built
+     * directly.
+     */
     public static void checkExactlyOnceExecutionOptions(JdbcExecutionOptions executionOptions) {
         checkArgument(
                 executionOptions.getMaxRetries() == 0,
