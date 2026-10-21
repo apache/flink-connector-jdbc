@@ -279,6 +279,31 @@ class ExactlyOnceJdbcWriterTest extends BaseJdbcWriterTest {
         assertThat(TEST_TABLE.selectAllTable(getMetadata())).isEqualTo(BOOKS.subList(0, 2));
     }
 
+    /**
+     * The restored checkpoint id reaches the transaction and the writer: the transaction that was
+     * open is rolled back and its xid used again, and the next checkpoint must be a later one.
+     */
+    @Test
+    void testRestoreContinuesFromTheRestoredCheckpoint() throws Exception {
+        JobID jobId = initContext.getJobInfo().getJobId();
+        assertThat(sinkWriter.prepareCommit()).isEmpty();
+        List<JdbcWriterState> state = sinkWriter.snapshotState(1L);
+        sinkWriter.write(BOOKS.get(0), writerContext);
+        sinkWriter.flush(true);
+        sinkWriter.close();
+
+        sinkWriter = createWriter(jobId, 1, 4, OptionalLong.of(1L), state);
+        assertThatThrownBy(() -> sinkWriter.snapshotState(1L))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Expected 1 > 1");
+        sinkWriter.write(BOOKS.get(1), writerContext);
+        JdbcCommitable committable = checkPreCommitWithSnapshot(2L, true);
+        sinkWriter.close();
+
+        commit(committable);
+        assertThat(TEST_TABLE.selectAllTable(getMetadata())).isEqualTo(BOOKS.subList(1, 2));
+    }
+
     /** Before FLINK-41060 the writer kept its prepared transactions in its state. */
     @Test
     void testRestoreFromSeveralStatesWithPreparedTransactions() throws Exception {

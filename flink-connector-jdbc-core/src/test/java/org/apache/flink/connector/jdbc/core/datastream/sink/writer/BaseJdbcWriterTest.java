@@ -75,6 +75,9 @@ abstract class BaseJdbcWriterTest implements DerbyTestBase {
 
     protected final TestingWriterContext writerContext = new TestingWriterContext();
 
+    /** The context of the writer that was created last. */
+    protected WriterInitContext initContext;
+
     @Override
     public List<TableManaged> getManagedTables() {
         return Collections.singletonList(TEST_TABLE);
@@ -145,14 +148,9 @@ abstract class BaseJdbcWriterTest implements DerbyTestBase {
             throws Exception {
         TaskInfo taskInfo =
                 new TestingTaskInfo("test_task", 4, subtask, parallelism, 0, "test_subTask", "id");
-        TypeSerializer<BooksTable.BookEntry> serializer =
-                JdbcTestBase.getSerializer(TypeInformation.of(BooksTable.BookEntry.class), false);
-        WriterInitContext sinkContext =
+        initContext =
                 new TestingInitContext(
-                        jobId, "test_jobName", taskInfo, serializer, restoredCheckpointId);
-
-        JdbcOutputSerializer<BooksTable.BookEntry> outputSerializer =
-                JdbcOutputSerializer.of(serializer);
+                        jobId, "test_jobName", taskInfo, bookSerializer(), restoredCheckpointId);
 
         JdbcQueryStatement<BooksTable.BookEntry> queryStatement =
                 new SimpleJdbcQueryStatement<>(insertQuery, TEST_TABLE.getStatementBuilder());
@@ -162,10 +160,15 @@ abstract class BaseJdbcWriterTest implements DerbyTestBase {
                 executionOptions,
                 getExactlyOnceOptions(),
                 queryStatement,
-                outputSerializer,
+                JdbcOutputSerializer.of(initContext),
                 getDeliveryGuarantee(),
                 recoveredState,
-                sinkContext);
+                initContext);
+    }
+
+    /** The serializer of the books the tests write. */
+    protected static TypeSerializer<BooksTable.BookEntry> bookSerializer() {
+        return JdbcTestBase.getSerializer(TypeInformation.of(BooksTable.BookEntry.class), false);
     }
 
     @AfterEach
