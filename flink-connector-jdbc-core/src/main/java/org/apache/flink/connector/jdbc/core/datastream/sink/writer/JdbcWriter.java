@@ -38,6 +38,8 @@ import org.apache.flink.util.Preconditions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import javax.annotation.Nullable;
+
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -59,10 +61,11 @@ public class JdbcWriter<IN>
 
     private static final Logger LOG = LoggerFactory.getLogger(JdbcWriter.class);
 
-    private final DeliveryGuarantee deliveryGuarantee;
-    private final JdbcOutputFormat<IN, IN, JdbcBatchStatementExecutor<IN>> jdbcOutput;
+    private final JdbcOutputFormat<IN, ?, ?> jdbcOutput;
 
-    private XaTransaction jdbcTransaction;
+    /** The XA transaction of an exactly-once writer; null for at-least-once. */
+    @Nullable private final XaTransaction jdbcTransaction;
+
     private long lastCheckpointId;
     private boolean endOfInput;
 
@@ -76,84 +79,157 @@ public class JdbcWriter<IN>
             Collection<JdbcWriterState> recoveredState,
             WriterInitContext initContext)
             throws IOException {
+        // evaluated left to right: the XA branch is started before the private constructor opens
+        // the format on its connection, and the format must not touch the provider before start()
+        this(
+                simpleOutputFormat(
+                        checkNotNull(connectionProvider, "connectionProvider must be defined"),
+                        checkNotNull(executionOptions, "executionOptions must be defined"),
+                        checkNotNull(queryStatement, "queryStatement must be defined")),
+                outputSerializer,
+                checkNotNull(deliveryGuarantee, "deliveryGuarantee must be defined")
+                                == DeliveryGuarantee.EXACTLY_ONCE
+                        ? openXaTransaction(
+                                connectionProvider,
+                                executionOptions,
+                                exactlyOnceOptions,
+                                recoveredState,
+                                checkNotNull(initContext, "initContext must be defined"))
+                        : null,
+                initContext);
+    }
 
-        this.deliveryGuarantee =
-                checkNotNull(deliveryGuarantee, "deliveryGuarantee must be defined");
+    /**
+     * An at-least-once writer over a format built for it, for the Table sink. The writer opens and
+     * closes the format; its executor must accept the writer's input type, there is no extraction
+     * step in between.
+     */
+    public JdbcWriter(
+            JdbcOutputFormat<IN, ?, ?> jdbcOutput,
+            JdbcOutputSerializer<IN> outputSerializer,
+            WriterInitContext initContext)
+            throws IOException {
+        this(jdbcOutput, outputSerializer, null, initContext);
+    }
 
-        checkNotNull(initContext, "initContext must be defined");
-
+    private JdbcWriter(
+            JdbcOutputFormat<IN, ?, ?> jdbcOutput,
+            JdbcOutputSerializer<IN> outputSerializer,
+            @Nullable XaTransaction jdbcTransaction,
+            WriterInitContext initContext)
+            throws IOException {
+        this.jdbcOutput = checkNotNull(jdbcOutput, "jdbcOutput must be defined");
+        this.jdbcTransaction = jdbcTransaction;
         this.lastCheckpointId =
-                initContext
-                        .getRestoredCheckpointId()
-                        .orElse(WriterInitContext.INITIAL_CHECKPOINT_ID - 1);
-
-        checkNotNull(connectionProvider, "connectionProvider must be defined");
-
-        JdbcWriterState state = null;
-        if (deliveryGuarantee == DeliveryGuarantee.EXACTLY_ONCE) {
-            checkArgument(
-                    executionOptions.getMaxRetries() == 0,
-                    "JDBC XA sink requires maxRetries equal to 0, otherwise it could "
-                            + "cause duplicates. See issue FLINK-22311 for details.");
-
-            checkNotNull(exactlyOnceOptions, "exactlyOnceOptions must be defined");
-            checkNotNull(recoveredState, "recoveredState must be defined");
-
-            // after a downscale a writer restores the states of several writers
-            List<TransactionId> prepared = new ArrayList<>();
-            List<TransactionId> hanging = new ArrayList<>();
-            for (JdbcWriterState recovered : recoveredState) {
-                prepared.addAll(recovered.getPrepared());
-                hanging.addAll(recovered.getHanging());
-            }
-            state = JdbcWriterState.of(prepared, hanging);
-
-            TransactionId transactionId =
-                    TransactionId.create(
-                            exactlyOnceOptions.getTransactionIdPrefix().orElse(null),
-                            initContext.getJobInfo().getJobId().getBytes(),
-                            initContext.getTaskInfo().getIndexOfThisSubtask(),
-                            initContext.getTaskInfo().getNumberOfParallelSubtasks());
-
-            this.jdbcTransaction =
-                    new XaTransaction(
-                            exactlyOnceOptions,
-                            transactionId,
-                            ((XaConnectionProvider) connectionProvider));
-        }
-
-        checkNotNull(executionOptions, "executionOptions must be defined");
-        checkNotNull(queryStatement, "queryStatement must be defined");
-        this.jdbcOutput =
-                new JdbcOutputFormat<>(
-                        connectionProvider,
-                        executionOptions,
-                        () ->
-                                JdbcBatchStatementExecutor.simple(
-                                        queryStatement.query(), queryStatement::statement));
+                lastCheckpointId(checkNotNull(initContext, "initContext must be defined"));
         try {
-            if (jdbcTransaction != null) {
-                this.jdbcTransaction.open(state);
-                this.jdbcTransaction.rollbackPreparedTxs(lastCheckpointId);
-                this.jdbcTransaction.createTx(lastCheckpointId);
-            }
             this.jdbcOutput.open(outputSerializer);
         } catch (IOException | RuntimeException e) {
-            // the task has no writer to close, so release the XA connection here
-            if (jdbcTransaction != null) {
-                try {
-                    this.jdbcTransaction.close();
-                } catch (Exception closeException) {
-                    e.addSuppressed(closeException);
-                }
+            // nobody calls close() on a writer whose constructor threw; without this the
+            // connection the format established, or the XA branch, stays open
+            try {
+                releaseResources();
+            } catch (Exception closeFailure) {
+                e.addSuppressed(closeFailure);
             }
             throw e;
         }
     }
 
+    /** Rejects execution options an exactly-once writer cannot run with. */
+    public static void checkExactlyOnceExecutionOptions(JdbcExecutionOptions executionOptions) {
+        checkArgument(
+                executionOptions.getMaxRetries() == 0,
+                "JDBC XA sink requires maxRetries equal to 0, otherwise it could "
+                        + "cause duplicates. See issue FLINK-22311 for details.");
+    }
+
+    private static long lastCheckpointId(WriterInitContext initContext) {
+        return initContext
+                .getRestoredCheckpointId()
+                .orElse(WriterInitContext.INITIAL_CHECKPOINT_ID - 1);
+    }
+
+    /**
+     * Opens the XA connection, recovers {@code recoveredState} and starts the branch of the last
+     * checkpoint. The transaction is closed again when any of that fails.
+     */
+    private static XaTransaction openXaTransaction(
+            JdbcConnectionProvider connectionProvider,
+            JdbcExecutionOptions executionOptions,
+            JdbcExactlyOnceOptions exactlyOnceOptions,
+            Collection<JdbcWriterState> recoveredState,
+            WriterInitContext initContext)
+            throws IOException {
+        checkExactlyOnceExecutionOptions(executionOptions);
+        checkArgument(
+                connectionProvider instanceof XaConnectionProvider,
+                "exactly-once delivery needs an XaConnectionProvider, got %s",
+                connectionProvider.getClass().getName());
+        checkNotNull(exactlyOnceOptions, "exactlyOnceOptions must be defined");
+        checkNotNull(recoveredState, "recoveredState must be defined");
+
+        // after a downscale a writer restores the states of several writers
+        List<TransactionId> prepared = new ArrayList<>();
+        List<TransactionId> hanging = new ArrayList<>();
+        for (JdbcWriterState recovered : recoveredState) {
+            prepared.addAll(recovered.getPrepared());
+            hanging.addAll(recovered.getHanging());
+        }
+        JdbcWriterState state = JdbcWriterState.of(prepared, hanging);
+
+        TransactionId transactionId =
+                TransactionId.create(
+                        exactlyOnceOptions.getTransactionIdPrefix().orElse(null),
+                        initContext.getJobInfo().getJobId().getBytes(),
+                        initContext.getTaskInfo().getIndexOfThisSubtask(),
+                        initContext.getTaskInfo().getNumberOfParallelSubtasks());
+        XaTransaction transaction =
+                new XaTransaction(
+                        exactlyOnceOptions,
+                        transactionId,
+                        (XaConnectionProvider) connectionProvider);
+        long lastCheckpointId = lastCheckpointId(initContext);
+        try {
+            transaction.open(state);
+            transaction.rollbackPreparedTxs(lastCheckpointId);
+            transaction.createTx(lastCheckpointId);
+        } catch (IOException | RuntimeException e) {
+            try {
+                transaction.close();
+            } catch (Exception closeFailure) {
+                e.addSuppressed(closeFailure);
+            }
+            throw e;
+        }
+        return transaction;
+    }
+
+    private static <IN> JdbcOutputFormat<IN, IN, JdbcBatchStatementExecutor<IN>> simpleOutputFormat(
+            JdbcConnectionProvider connectionProvider,
+            JdbcExecutionOptions executionOptions,
+            JdbcQueryStatement<IN> queryStatement) {
+        return new JdbcOutputFormat<>(
+                connectionProvider,
+                executionOptions,
+                () ->
+                        JdbcBatchStatementExecutor.simple(
+                                queryStatement.query(), queryStatement::statement));
+    }
+
+    /** Releases what the constructor acquired; an open XA branch is rolled back with it. */
+    private void releaseResources() throws Exception {
+        if (jdbcTransaction == null) {
+            jdbcOutput.close();
+        } else {
+            // the XA transaction owns the connection; the leaked flush timer is FLINK-41815
+            jdbcTransaction.close();
+        }
+    }
+
     @Override
     public void write(IN element, Context context) throws IOException, InterruptedException {
-        if (deliveryGuarantee == DeliveryGuarantee.EXACTLY_ONCE) {
+        if (jdbcTransaction != null) {
             jdbcTransaction.checkState();
         }
         this.jdbcOutput.writeRecord(element);
@@ -164,7 +240,7 @@ public class JdbcWriter<IN>
         if (endOfInput) {
             this.endOfInput = true;
         }
-        if (deliveryGuarantee != DeliveryGuarantee.EXACTLY_ONCE || endOfInput) {
+        if (jdbcTransaction == null || endOfInput) {
             LOG.debug("final flush={}", endOfInput);
             flush();
         } else {
@@ -179,7 +255,7 @@ public class JdbcWriter<IN>
 
     @Override
     public Collection<JdbcCommitable> prepareCommit() throws IOException, InterruptedException {
-        if (deliveryGuarantee != DeliveryGuarantee.EXACTLY_ONCE) {
+        if (jdbcTransaction == null) {
             return Collections.emptyList();
         }
 
@@ -201,7 +277,7 @@ public class JdbcWriter<IN>
 
     @Override
     public List<JdbcWriterState> snapshotState(long checkpointId) throws IOException {
-        if (deliveryGuarantee != DeliveryGuarantee.EXACTLY_ONCE) {
+        if (jdbcTransaction == null) {
             return Collections.emptyList();
         }
 
@@ -222,11 +298,6 @@ public class JdbcWriter<IN>
 
     @Override
     public void close() throws Exception {
-        if (deliveryGuarantee != DeliveryGuarantee.EXACTLY_ONCE) {
-            this.jdbcOutput.close();
-        } else {
-            // the XA transaction owns the connection; the leaked flush timer is FLINK-41815
-            this.jdbcTransaction.close();
-        }
+        releaseResources();
     }
 }
