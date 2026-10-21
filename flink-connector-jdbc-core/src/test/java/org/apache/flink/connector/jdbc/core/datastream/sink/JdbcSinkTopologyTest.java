@@ -22,6 +22,7 @@ import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.PipelineOptions;
 import org.apache.flink.connector.jdbc.JdbcConnectionOptions;
 import org.apache.flink.connector.jdbc.JdbcExactlyOnceOptions;
+import org.apache.flink.connector.jdbc.JdbcExecutionOptions;
 import org.apache.flink.connector.jdbc.derby.DerbyTestBase;
 import org.apache.flink.runtime.OperatorIDPair;
 import org.apache.flink.runtime.jobgraph.JobGraph;
@@ -138,9 +139,11 @@ class JdbcSinkTopologyTest implements DerbyTestBase {
                                 "INSERT INTO t VALUES (?)", (ps, id) -> ps.setLong(1, id));
         JdbcSink<Long> sink =
                 exactlyOnce
-                        ? builder.buildExactlyOnce(
-                                JdbcExactlyOnceOptions.defaults(),
-                                getMetadata().getXaSourceSupplier())
+                        ? builder.withExecutionOptions(
+                                        JdbcExecutionOptions.builder().withMaxRetries(0).build())
+                                .buildExactlyOnce(
+                                        JdbcExactlyOnceOptions.defaults(),
+                                        getMetadata().getXaSourceSupplier())
                         : builder.buildAtLeastOnce(
                                 new JdbcConnectionOptions.JdbcConnectionOptionsBuilder()
                                         .withUrl(getMetadata().getJdbcUrl())
