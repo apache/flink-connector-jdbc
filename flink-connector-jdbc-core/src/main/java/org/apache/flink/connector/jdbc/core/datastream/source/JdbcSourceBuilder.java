@@ -125,6 +125,7 @@ public class JdbcSourceBuilder<OUT> {
     private ResultExtractor<OUT> resultExtractor;
     private SplitterEnumerator splitterEnumerator;
     private JdbcConnectionProvider connectionProvider;
+    private @Nullable String lineageTableName;
 
     JdbcSourceBuilder() {
         this.configuration = new Configuration();
@@ -295,6 +296,19 @@ public class JdbcSourceBuilder<OUT> {
         return this;
     }
 
+    /**
+     * Sets the dataset name that the source reports to lineage.
+     *
+     * <p>A {@code JdbcSource} built from a query derives the name with OpenLineage's SQL parser by
+     * default. Set this name when the parser returns a wrong or empty name, for example for a query
+     * that joins tables or for a SQL Server table name quoted with brackets. Set it to {@code null}
+     * to derive the name from the query again.
+     */
+    public JdbcSourceBuilder<OUT> setLineageTableName(@Nullable String lineageTableName) {
+        this.lineageTableName = lineageTableName;
+        return this;
+    }
+
     public JdbcSource<OUT> build() {
         if (this.connectionProvider == null) {
             this.connectionProvider = new SimpleJdbcConnectionProvider(connOptionsBuilder.build());
@@ -360,7 +374,8 @@ public class JdbcSourceBuilder<OUT> {
                 splitterEnumerator,
                 resultExtractor,
                 typeInformation,
-                deliveryGuarantee);
+                deliveryGuarantee,
+                lineageTableName);
     }
 
     private SplitterEnumerator getSplitter(

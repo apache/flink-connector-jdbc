@@ -495,14 +495,18 @@ Please also take Oracle connection pooling into account.
 ## Lineage
 
 `JdbcSource` and `JdbcSink` expose lineage information as described in
-[FLIP-314](https://cwiki.apache.org/confluence/display/FLINK/FLIP-314%3A+Support+Customized+Job+Lineage+Listener),
-as do the Table API source and lookup function. No configuration is needed on the connector side; the
-information is delivered to any `JobStatusChangedListener` registered in the cluster.
+[FLIP-314](https://cwiki.apache.org/confluence/display/FLINK/FLIP-314%3A+Support+Customized+Job+Lineage+Listener).
+The Table API source and lookup function expose it too. The connector does not need configuration.
+The information goes to any `JobStatusChangedListener` registered in the cluster.
 
-The dataset name is derived from the queries the job executes. The dataset namespace is derived
-from the JDBC URL, but only when the connector opens connections from that URL itself, i.e. a
-`JdbcSource` configured with `setDBUrl` or a `JdbcSink` built with
+By default, the dataset name is derived from the SQL queries the job executes. For a `JdbcSource`
+built from a query, call `JdbcSourceBuilder#setLineageTableName` when the parser returns a wrong or
+empty name. This happens for a query that joins tables or uses a SQL Server table name quoted with
+brackets. The Table API source and lookup function report the configured `table-name`.
+
+The dataset namespace is derived from the JDBC URL when the connector opens connections from that
+URL. This applies to a `JdbcSource` configured with `setDBUrl` and a `JdbcSink` built with
 `buildAtLeastOnce(JdbcConnectionOptions)`. With `buildExactlyOnce` or a custom
-`JdbcConnectionProvider` the namespace is empty.
+`JdbcConnectionProvider`, the namespace is empty.
 
 {{< top >}}
