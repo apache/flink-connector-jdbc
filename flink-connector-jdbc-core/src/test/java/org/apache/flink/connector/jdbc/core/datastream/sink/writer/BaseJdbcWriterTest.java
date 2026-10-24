@@ -42,8 +42,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.OptionalLong;
 import java.util.stream.Collectors;
 
 import static org.apache.flink.connector.jdbc.JdbcTestFixture.TEST_DATA;
@@ -101,9 +103,49 @@ abstract class BaseJdbcWriterTest implements DerbyTestBase {
             JdbcExecutionOptions executionOptions,
             String insertQuery)
             throws Exception {
-        TaskInfo taskInfo = new TestingTaskInfo("test_task", 4, 1, 4, 0, "test_subTask", "id");
+        return createWriter(
+                connectionProvider,
+                executionOptions,
+                insertQuery,
+                JobID.fromHexString(JOBID),
+                1,
+                4,
+                OptionalLong.empty(),
+                Collections.emptyList());
+    }
+
+    protected JdbcWriter<BooksTable.BookEntry> createWriter(
+            JobID jobId,
+            int subtask,
+            int parallelism,
+            OptionalLong restoredCheckpointId,
+            Collection<JdbcWriterState> recoveredState)
+            throws Exception {
+        return createWriter(
+                getConnectionProvider(),
+                getExecutionOptions(),
+                TEST_TABLE.getInsertIntoQuery(),
+                jobId,
+                subtask,
+                parallelism,
+                restoredCheckpointId,
+                recoveredState);
+    }
+
+    private JdbcWriter<BooksTable.BookEntry> createWriter(
+            JdbcConnectionProvider connectionProvider,
+            JdbcExecutionOptions executionOptions,
+            String insertQuery,
+            JobID jobId,
+            int subtask,
+            int parallelism,
+            OptionalLong restoredCheckpointId,
+            Collection<JdbcWriterState> recoveredState)
+            throws Exception {
+        TaskInfo taskInfo =
+                new TestingTaskInfo("test_task", 4, subtask, parallelism, 0, "test_subTask", "id");
         InitContext sinkContext =
-                new TestingInitContext(JobID.fromHexString(JOBID), "test_jobName", taskInfo);
+                new TestingInitContext(jobId, "test_jobName", taskInfo, restoredCheckpointId);
 
         JdbcOutputSerializer<BooksTable.BookEntry> outputSerializer =
                 JdbcOutputSerializer.of(
@@ -120,7 +162,7 @@ abstract class BaseJdbcWriterTest implements DerbyTestBase {
                 queryStatement,
                 outputSerializer,
                 getDeliveryGuarantee(),
-                Collections.emptyList(),
+                recoveredState,
                 sinkContext);
     }
 
