@@ -470,6 +470,11 @@ On PostgreSQL, list them with `SELECT gid FROM pg_prepared_xacts` and roll them 
 The global transaction id starts with the job id (16 bytes) and the subtask index (4 bytes). The branch qualifier starts with the sink parallelism (4 bytes) and the id of the last checkpoint before the transaction started (8 bytes). PostgreSQL shows both in base64 in the gid, after the format id and separated by `_`, and MySQL shows them in hex.
 Only roll back those with the restored checkpoint id or a higher one: the committer commits the others after the restore, and skips any that are gone. Never roll back those with the job id of a job that runs and the parallelism of one of its exactly-once sinks.
 
+In `BATCH` mode, the committer commits at the end of input. After a restart it gets all transactions again and skips the ones the database doesn't know, as it may have committed them before the failure.
+It can't tell those from transactions the database lost, so it skips them too and logs a warning.
+A job in `AUTOMATIC` mode without checkpointing is treated the same way, also when an unbounded source makes it run as `STREAMING`. A restart there re-runs the writers, so only a transaction the database lost gets skipped.
+The sink can't tell that a job in `AUTOMATIC` mode with checkpointing runs as `BATCH`. A restarted committer then fails on the first transaction it already committed. Commit the remaining prepared transactions by hand, with `COMMIT PREPARED '<gid>'` on PostgreSQL or `XA COMMIT` on MySQL. Set `execution.runtime-mode` to `BATCH` for such a job.
+
 **ATTENTION:** The exactly-once sink requires `JdbcExecutionOptions.maxRetries` to be set to `0`.
 The default is `3`, so set it explicitly with `JdbcExecutionOptions.builder().withMaxRetries(0)`;
 otherwise the sink fails at startup.
