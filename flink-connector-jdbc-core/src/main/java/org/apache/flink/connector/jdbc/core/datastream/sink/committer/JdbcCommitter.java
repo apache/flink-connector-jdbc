@@ -34,6 +34,7 @@ import org.slf4j.LoggerFactory;
 import javax.transaction.xa.Xid;
 
 import java.io.IOException;
+import java.sql.SQLException;
 import java.util.Collection;
 import java.util.OptionalLong;
 
@@ -75,7 +76,21 @@ public class JdbcCommitter implements Committer<JdbcCommitable> {
         if (DeliveryGuarantee.EXACTLY_ONCE != this.deliveryGuarantee && !committables.isEmpty()) {
             throw new FlinkRuntimeException("Non XA sink with commitables");
         }
-        if (!committables.isEmpty() && !opened) {
+        if (committables.isEmpty()) {
+            return;
+        }
+        if (opened && !isConnectionValid()) {
+            // the connection is idle until the next checkpoint, and the database or the network
+            // can drop it in that time
+            LOG.warn("the connection of the committer is no longer valid, reconnecting");
+            opened = false;
+            try {
+                xaConnectionProvider.close();
+            } catch (Exception e) {
+                LOG.warn("failed to close the connection of the committer", e);
+            }
+        }
+        if (!opened) {
             try {
                 xaConnectionProvider.open();
             } catch (Exception e) {
@@ -102,6 +117,15 @@ public class JdbcCommitter implements Committer<JdbcCommitable> {
                     request.retryLater();
                 }
             }
+        }
+    }
+
+    private boolean isConnectionValid() {
+        try {
+            return xaConnectionProvider.isConnectionValid();
+        } catch (SQLException e) {
+            LOG.warn("failed to validate the connection of the committer", e);
+            return false;
         }
     }
 

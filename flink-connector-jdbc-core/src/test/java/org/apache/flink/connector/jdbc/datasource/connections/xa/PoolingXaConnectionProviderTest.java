@@ -113,6 +113,17 @@ public abstract class PoolingXaConnectionProviderTest implements DatabaseTest {
         assertThat(createdProviders).hasValue(1);
     }
 
+    /** A committer uses the pooled connection and never starts a transaction. */
+    @Test
+    void testValidateThePooledConnectionOutsideATransaction() throws Exception {
+        try (PoolingXaConnectionProvider xa = newPoolingXaConnectionProvider()) {
+            xa.open();
+            xa.recover();
+            assertThat(xa.isConnectionValid()).isTrue();
+        }
+        assertThat(createdProviders).hasValue(1);
+    }
+
     private PoolingXaConnectionProvider newPoolingXaConnectionProvider() {
         return PoolingXaConnectionProvider.from(
                 () -> {

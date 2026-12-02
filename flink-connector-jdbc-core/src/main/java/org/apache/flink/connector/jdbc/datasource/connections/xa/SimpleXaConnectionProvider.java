@@ -54,6 +54,10 @@ public class SimpleXaConnectionProvider implements XaConnectionProvider {
     private static final long serialVersionUID = 1L;
 
     private static final Logger LOG = LoggerFactory.getLogger(SimpleXaConnectionProvider.class);
+
+    /** How long {@link #isConnectionValid()} waits for the database to answer. */
+    private static final int VALIDATION_TIMEOUT_SECONDS = 5;
+
     private static final int MAX_RECOVER_CALLS = 100;
 
     private final Supplier<XADataSource> dataSourceSupplier;
@@ -144,7 +148,8 @@ public class SimpleXaConnectionProvider implements XaConnectionProvider {
 
     @Override
     public boolean isConnectionValid() throws SQLException {
-        return isOpen() && connection.isValid(connection.getNetworkTimeout());
+        // a connection that stopped answering must not block the check
+        return isOpen() && connection.isValid(VALIDATION_TIMEOUT_SECONDS);
     }
 
     @Override
