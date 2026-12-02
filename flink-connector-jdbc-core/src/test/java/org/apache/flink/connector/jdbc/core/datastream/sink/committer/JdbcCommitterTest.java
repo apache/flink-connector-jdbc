@@ -20,6 +20,7 @@ package org.apache.flink.connector.jdbc.core.datastream.sink.committer;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.connector.base.DeliveryGuarantee;
 import org.apache.flink.connector.jdbc.JdbcExactlyOnceOptions;
+import org.apache.flink.connector.jdbc.datasource.connections.xa.PoolingXaConnectionProvider;
 import org.apache.flink.connector.jdbc.datasource.connections.xa.SimpleXaConnectionProvider;
 import org.apache.flink.connector.jdbc.datasource.connections.xa.XaConnectionProvider;
 import org.apache.flink.connector.jdbc.datasource.transactions.xa.domain.TransactionId;
@@ -32,17 +33,23 @@ import org.apache.flink.util.FlinkRuntimeException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import javax.sql.XAConnection;
+import javax.sql.XADataSource;
 import javax.transaction.xa.XAException;
 import javax.transaction.xa.Xid;
 
 import java.io.IOException;
+import java.io.PrintWriter;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.OptionalLong;
+import java.util.logging.Logger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -140,11 +147,53 @@ class JdbcCommitterTest implements DerbyTestBase {
     }
 
     @Test
+    void testReconnectIfTheConnectionWasDropped() throws Exception {
+        DroppableXaDataSource dataSource = new DroppableXaDataSource();
+        testReconnectIfTheConnectionWasDropped(
+                dataSource, SimpleXaConnectionProvider.from(() -> dataSource, null));
+    }
+
+    @Test
+    void testReconnectIfThePooledConnectionWasDropped() throws Exception {
+        DroppableXaDataSource dataSource = new DroppableXaDataSource();
+        testReconnectIfTheConnectionWasDropped(
+                dataSource,
+                PoolingXaConnectionProvider.from(
+                        () -> SimpleXaConnectionProvider.from(() -> dataSource, null)));
+    }
+
+    private void testReconnectIfTheConnectionWasDropped(
+            DroppableXaDataSource dataSource, XaConnectionProvider connectionProvider)
+            throws Exception {
+        TransactionId nextTransactionId = transactionId.withBranch(2);
+        BooksTable.BookEntry nextBook = new BooksTable.BookEntry(2, "title2", "author2", 200D, 20);
+        prepareTransaction(transactionId, BOOK);
+        prepareTransaction(nextTransactionId, nextBook);
+        TestingCommitRequest request =
+                new TestingCommitRequest(JdbcCommitable.of(nextTransactionId));
+
+        try (JdbcCommitter committer = newCommitter(connectionProvider)) {
+            committer.commit(
+                    Collections.singletonList(
+                            new TestingCommitRequest(JdbcCommitable.of(transactionId))));
+            dataSource.dropConnections();
+            committer.commit(Collections.singletonList(request));
+        }
+
+        assertThat(request.getFailure()).isNull();
+        assertThat(request.getRetryLaterCalls()).isZero();
+        assertThat(TEST_TABLE.selectAllTable(getMetadata()))
+                .containsExactlyInAnyOrder(BOOK, nextBook);
+    }
+
+    @Test
     void testRetryTransientFailureUntilMaxCommitAttempts() throws Exception {
         JdbcCommitable committable = JdbcCommitable.of(transactionId);
         TestingCommitRequest request = new TestingCommitRequest(committable);
+        TransientlyFailingXaConnectionProvider connectionProvider =
+                new TransientlyFailingXaConnectionProvider();
 
-        try (JdbcCommitter committer = newCommitter(new TransientlyFailingXaConnectionProvider())) {
+        try (JdbcCommitter committer = newCommitter(connectionProvider)) {
             for (int attempt = 1;
                     attempt <= JdbcExactlyOnceOptions.defaults().getMaxCommitAttempts();
                     attempt++) {
@@ -155,6 +204,28 @@ class JdbcCommitterTest implements DerbyTestBase {
         assertThat(request.getRetryLaterCalls())
                 .isEqualTo(JdbcExactlyOnceOptions.defaults().getMaxCommitAttempts() - 1);
         assertThat(request.getFailure()).isInstanceOf(TransientXaException.class);
+        // the connection stays valid, so the retries keep it
+        assertThat(connectionProvider.opens).isEqualTo(1);
+        assertThat(connectionProvider.isOpen()).isFalse();
+    }
+
+    @Test
+    void testReconnectIfTheConnectionCanNotBeValidated() throws Exception {
+        TestingCommitRequest request = new TestingCommitRequest(JdbcCommitable.of(transactionId));
+        TransientlyFailingXaConnectionProvider connectionProvider =
+                new TransientlyFailingXaConnectionProvider() {
+                    @Override
+                    public boolean isConnectionValid() throws SQLException {
+                        throw new SQLException("connection was dropped");
+                    }
+                };
+
+        try (JdbcCommitter committer = newCommitter(connectionProvider)) {
+            committer.commit(Collections.singletonList(request));
+            committer.commit(Collections.singletonList(request));
+        }
+
+        assertThat(connectionProvider.opens).isEqualTo(2);
     }
 
     @Test
@@ -188,15 +259,20 @@ class JdbcCommitterTest implements DerbyTestBase {
     }
 
     private void prepareTransaction() throws SQLException {
+        prepareTransaction(transactionId, BOOK);
+    }
+
+    private void prepareTransaction(TransactionId xid, BooksTable.BookEntry book)
+            throws SQLException {
         try (SimpleXaConnectionProvider xa = newXaConnectionProvider()) {
             xa.open();
-            xa.start(transactionId);
+            xa.start(xid);
             try (PreparedStatement ps =
                     xa.getConnection().prepareStatement(TEST_TABLE.getInsertIntoQuery())) {
-                TEST_TABLE.getStatementBuilder().accept(ps, BOOK);
+                TEST_TABLE.getStatementBuilder().accept(ps, book);
                 ps.execute();
             }
-            xa.endAndPrepare(transactionId);
+            xa.endAndPrepare(xid);
         }
     }
 
@@ -232,14 +308,68 @@ class JdbcCommitterTest implements DerbyTestBase {
                 restoredCheckpointId);
     }
 
+    /** Can close the physical connections it handed out, as a database or a network can. */
+    private class DroppableXaDataSource implements XADataSource {
+
+        private final XADataSource dataSource = getMetadata().buildXaDataSource();
+        private final List<XAConnection> connections = new ArrayList<>();
+
+        void dropConnections() throws SQLException {
+            for (XAConnection connection : connections) {
+                connection.close();
+            }
+        }
+
+        @Override
+        public XAConnection getXAConnection() throws SQLException {
+            XAConnection connection = dataSource.getXAConnection();
+            connections.add(connection);
+            return connection;
+        }
+
+        @Override
+        public XAConnection getXAConnection(String user, String password) throws SQLException {
+            XAConnection connection = dataSource.getXAConnection(user, password);
+            connections.add(connection);
+            return connection;
+        }
+
+        @Override
+        public PrintWriter getLogWriter() throws SQLException {
+            return dataSource.getLogWriter();
+        }
+
+        @Override
+        public void setLogWriter(PrintWriter out) throws SQLException {
+            dataSource.setLogWriter(out);
+        }
+
+        @Override
+        public void setLoginTimeout(int seconds) throws SQLException {
+            dataSource.setLoginTimeout(seconds);
+        }
+
+        @Override
+        public int getLoginTimeout() throws SQLException {
+            return dataSource.getLoginTimeout();
+        }
+
+        @Override
+        public Logger getParentLogger() throws SQLFeatureNotSupportedException {
+            return dataSource.getParentLogger();
+        }
+    }
+
     /** Answers every commit with a transient failure. */
     private static class TransientlyFailingXaConnectionProvider implements XaConnectionProvider {
 
         private boolean open;
+        private int opens;
 
         @Override
         public void open() {
             open = true;
+            opens++;
         }
 
         @Override
@@ -288,8 +418,8 @@ class JdbcCommitterTest implements DerbyTestBase {
         }
 
         @Override
-        public boolean isConnectionValid() {
-            throw new UnsupportedOperationException();
+        public boolean isConnectionValid() throws SQLException {
+            return open;
         }
 
         @Override
