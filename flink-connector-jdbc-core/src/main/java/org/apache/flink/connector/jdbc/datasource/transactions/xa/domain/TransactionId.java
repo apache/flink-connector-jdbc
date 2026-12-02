@@ -147,6 +147,10 @@ public class TransactionId implements Xid, Serializable {
         return jobId.clone();
     }
 
+    public int getNumberOfSubtasks() {
+        return numberOfSubtasks;
+    }
+
     public long getCheckpointId() {
         return checkpointId;
     }
