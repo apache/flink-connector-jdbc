@@ -58,7 +58,7 @@ public class XaError {
                 throw new TransientXaException(xa);
             } else {
                 throw new FlinkRuntimeException(
-                        XaError.errorMessage(action, xid, xa.errorCode, xa.getMessage()));
+                        XaError.errorMessage(action, xid, xa.errorCode, xa.getMessage()), xa);
             }
         } else {
             throw new FlinkRuntimeException(XaError.errorMessage(action, xid, ex.getMessage()), ex);
