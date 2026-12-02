@@ -162,7 +162,19 @@ public class PoolingXaConnectionProvider implements XaConnectionProvider {
 
     @Override
     public boolean isConnectionValid() throws SQLException {
-        return active.isConnectionValid();
+        if (active != null) {
+            return active.isConnectionValid();
+        }
+        // without a transaction, as for a committer, only the pooled connections are in use
+        if (pooled == null) {
+            return false;
+        }
+        for (XaConnectionProvider facade : pooled) {
+            if (!facade.isConnectionValid()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Override

@@ -44,6 +44,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -321,6 +322,86 @@ public abstract class SimpleXaConnectionProviderTest implements DatabaseTest {
             xa.open();
             xa.failAndRollback(xid);
         }
+    }
+
+    /** A broken connection can fail to close, as MySQL's does, and open() must work afterwards. */
+    @Test
+    void testOpenAfterAFailedClose() throws SQLException {
+        SimpleXaConnectionProvider xa =
+                SimpleXaConnectionProvider.from(failingClose(getMetadata().buildXaDataSource()));
+        xa.open();
+        assertThatThrownBy(xa::close).isInstanceOf(SQLException.class);
+        assertThat(xa.isOpen()).isFalse();
+
+        xa.open();
+        assertThat(xa.isConnectionValid()).isTrue();
+        assertThatThrownBy(xa::close).isInstanceOf(SQLException.class);
+    }
+
+    /** {@link Connection#getNetworkTimeout()} is in milliseconds, isValid() takes seconds. */
+    @Test
+    void testValidateWithATimeoutInSeconds() throws SQLException {
+        AtomicInteger timeout = new AtomicInteger(-1);
+        try (SimpleXaConnectionProvider xa =
+                SimpleXaConnectionProvider.from(
+                        recordingValidationTimeout(getMetadata().buildXaDataSource(), timeout))) {
+            xa.open();
+            assertThat(xa.isConnectionValid()).isTrue();
+        }
+        assertThat(timeout.get()).isBetween(1, 60);
+    }
+
+    /** Reports a network timeout of 30 s and records the timeout passed to isValid(). */
+    private static XADataSource recordingValidationTimeout(
+            XADataSource dataSource, AtomicInteger timeout) {
+        return wrapResult(
+                XADataSource.class,
+                dataSource,
+                "getXAConnection",
+                xaConnection ->
+                        wrapResult(
+                                XAConnection.class,
+                                xaConnection,
+                                "getConnection",
+                                connection ->
+                                        proxy(
+                                                Connection.class,
+                                                (method, args) -> {
+                                                    if (method.getName()
+                                                            .equals("getNetworkTimeout")) {
+                                                        return 30_000;
+                                                    }
+                                                    if (method.getName().equals("isValid")) {
+                                                        timeout.set((Integer) args[0]);
+                                                        return true;
+                                                    }
+                                                    return invoke(connection, method, args);
+                                                })));
+    }
+
+    /** Closes the connection and then throws, as for a connection the database dropped. */
+    private static XADataSource failingClose(XADataSource dataSource) {
+        return wrapResult(
+                XADataSource.class,
+                dataSource,
+                "getXAConnection",
+                xaConnection ->
+                        wrapResult(
+                                XAConnection.class,
+                                xaConnection,
+                                "getConnection",
+                                connection ->
+                                        proxy(
+                                                Connection.class,
+                                                (method, args) -> {
+                                                    Object result =
+                                                            invoke(connection, method, args);
+                                                    if (method.getName().equals("close")) {
+                                                        throw new SQLException(
+                                                                "connection was dropped");
+                                                    }
+                                                    return result;
+                                                })));
     }
 
     /** Ends every transaction with {@link XAException#XA_RBTIMEOUT}. */
