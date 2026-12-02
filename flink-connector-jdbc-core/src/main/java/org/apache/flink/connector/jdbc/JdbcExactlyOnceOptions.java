@@ -193,6 +193,21 @@ public class JdbcExactlyOnceOptions implements Serializable {
          * Set the prefix of the XA transaction ids of this sink, at most 43 bytes in UTF-8. Keep it
          * the same across restarts of the job, and don't give it to another sink or job writing to
          * the same database at the same time.
+         *
+         * <p>With a prefix, a starting writer also rolls back the prepared transactions that
+         * earlier jobs left behind under it, for example after a restore from a savepoint or a
+         * retained checkpoint into a new job, or a restart at another parallelism. Without one,
+         * those of another job id, and most of those of another parallelism, keep their locks until
+         * they are rolled back by hand.
+         *
+         * <p>A job needs a new prefix if it runs at the same time as the previous job, or if it
+         * doesn't restore the latest checkpoint or savepoint of the previous job and you may still
+         * do so later. Otherwise it rolls back transactions that the previous job still has to
+         * commit, and their records are lost without a failure when that job is restored.
+         *
+         * <p>If the previous job has no prefix, a new prefix is not enough, and the job needs
+         * another job id. A writer also rolls back transactions without a prefix under its own job
+         * id, whether or not it has a prefix itself.
          */
         public JDBCExactlyOnceOptionsBuilder withTransactionIdPrefix(String transactionIdPrefix) {
             Preconditions.checkArgument(

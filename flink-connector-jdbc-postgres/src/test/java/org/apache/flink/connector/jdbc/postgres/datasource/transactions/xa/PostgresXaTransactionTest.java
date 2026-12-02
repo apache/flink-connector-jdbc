@@ -30,6 +30,12 @@ import java.sql.Statement;
 /** The {@link XaTransactionTest} for PostgreSQL. */
 class PostgresXaTransactionTest extends XaTransactionTest implements PostgresTestBase {
 
+    /** The transaction belongs to its connection until it is prepared. */
+    @Override
+    protected boolean canRollBackUnpreparedOfOtherConnection() {
+        return false;
+    }
+
     /** Only the user that prepared a transaction, or a superuser, can roll it back. */
     @Override
     protected XADataSource xaDataSourceOfAnotherUser() throws Exception {

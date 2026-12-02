@@ -28,12 +28,16 @@ import org.apache.flink.connector.jdbc.core.datastream.sink.committer.TestingCom
 import org.apache.flink.connector.jdbc.datasource.connections.JdbcConnectionProvider;
 import org.apache.flink.connector.jdbc.datasource.connections.xa.SimpleXaConnectionProvider;
 import org.apache.flink.connector.jdbc.datasource.connections.xa.XaConnectionProvider;
+import org.apache.flink.connector.jdbc.datasource.transactions.xa.XaTransaction;
 import org.apache.flink.connector.jdbc.datasource.transactions.xa.domain.TransactionId;
 import org.apache.flink.connector.jdbc.testutils.tables.templates.BooksTable;
+import org.apache.flink.testutils.logging.LoggerAuditingExtension;
 import org.apache.flink.util.FlinkRuntimeException;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.slf4j.event.Level;
 
 import javax.transaction.xa.Xid;
 
@@ -56,6 +60,16 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /** Smoke tests for the {@link JdbcWriter} with ExactlyOnce semantics and the underlying classes. */
 class ExactlyOnceJdbcWriterTest extends BaseJdbcWriterTest {
 
+    @RegisterExtension
+    final LoggerAuditingExtension writerLog =
+            new LoggerAuditingExtension(JdbcWriter.class, Level.WARN);
+
+    @RegisterExtension
+    final LoggerAuditingExtension transactionLog =
+            new LoggerAuditingExtension(XaTransaction.class, Level.WARN);
+
+    private JdbcExactlyOnceOptions exactlyOnceOptions = JdbcExactlyOnceOptions.defaults();
+
     @Override
     protected JdbcExecutionOptions getExecutionOptions() {
         return JdbcExecutionOptions.builder().withMaxRetries(0).build();
@@ -63,7 +77,7 @@ class ExactlyOnceJdbcWriterTest extends BaseJdbcWriterTest {
 
     @Override
     protected JdbcExactlyOnceOptions getExactlyOnceOptions() {
-        return JdbcExactlyOnceOptions.defaults();
+        return exactlyOnceOptions;
     }
 
     @Override
@@ -295,8 +309,55 @@ class ExactlyOnceJdbcWriterTest extends BaseJdbcWriterTest {
         assertThat(TEST_TABLE.selectAllTable(getMetadata())).isEqualTo(BOOKS.subList(0, 2));
     }
 
-    /** Commits the committable the way the committer gets it when it is not chained. */
+    /** A writer that finds nothing left behind has nothing to warn about. */
+    @Test
+    void testNoWarningWithoutLeftovers() throws Exception {
+        sinkWriter.close();
+
+        sinkWriter = createWriter(new JobID(), 0, 1, OptionalLong.empty(), Collections.emptyList());
+
+        assertThat(writerLog.getMessages()).isEmpty();
+        assertThat(transactionLog.getMessages()).isEmpty();
+    }
+
+    /**
+     * A job without a prefix fails between checkpoint 1 and the commit of its transaction. A job
+     * that starts without state under the same job id rolls it back, also with a new prefix. The
+     * committer of the restored first job can't tell that from a transaction it committed before
+     * the failure, so the record is lost.
+     */
+    @Test
+    void testStartWithNewPrefixRollsBackTransactionOfSameJobId() throws Exception {
+        sinkWriter.close();
+        JobID jobId = new JobID();
+        sinkWriter = createWriter(jobId, 0, 1, OptionalLong.empty(), Collections.emptyList());
+        sinkWriter.write(BOOKS.get(0), writerContext);
+        sinkWriter.flush(false);
+        JdbcCommitable committable = sinkWriter.prepareCommit().iterator().next();
+        List<JdbcWriterState> state = sinkWriter.snapshotState(1L);
+        sinkWriter.close();
+        assertThat(recover()).contains(committable.getXid());
+
+        exactlyOnceOptions =
+                JdbcExactlyOnceOptions.builder().withTransactionIdPrefix("books").build();
+        sinkWriter = createWriter(jobId, 0, 1, OptionalLong.empty(), Collections.emptyList());
+        sinkWriter.close();
+        assertThat(recover()).isEmpty();
+
+        exactlyOnceOptions = JdbcExactlyOnceOptions.defaults();
+        sinkWriter = createWriter(jobId, 0, 1, OptionalLong.of(1L), state);
+        sinkWriter.close();
+        commit(committable, OptionalLong.of(1L));
+        assertThat(TEST_TABLE.selectAllTable(getMetadata())).isEmpty();
+    }
+
     private void commit(JdbcCommitable committable) throws Exception {
+        commit(committable, OptionalLong.empty());
+    }
+
+    /** Commits the committable the way the committer gets it when it is not chained. */
+    private void commit(JdbcCommitable committable, OptionalLong restoredCheckpointId)
+            throws Exception {
         JdbcCommitableSerializer serializer = new JdbcCommitableSerializer();
         TestingCommitRequest request =
                 new TestingCommitRequest(
@@ -307,7 +368,7 @@ class ExactlyOnceJdbcWriterTest extends BaseJdbcWriterTest {
                         getDeliveryGuarantee(),
                         newXaConnectionProvider(),
                         getExactlyOnceOptions(),
-                        OptionalLong.empty(),
+                        restoredCheckpointId,
                         false)) {
             committer.commit(Collections.singletonList(request));
         }

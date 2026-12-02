@@ -20,6 +20,7 @@ package org.apache.flink.connector.jdbc.core.datastream.sink;
 import org.apache.flink.api.common.RuntimeExecutionMode;
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
 import org.apache.flink.api.common.functions.MapFunction;
+import org.apache.flink.api.common.state.CheckpointListener;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.api.connector.source.util.ratelimit.RateLimiterStrategy;
 import org.apache.flink.configuration.BatchExecutionOptions;
@@ -84,18 +85,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ExactlyOnceJdbcSinkTest extends BaseJdbcSinkTest {
 
     /** The books table without its key, so that a record written twice shows up twice. */
-    private static final TableRow RECOVERY_TABLE =
-            tableRow(
-                    "RecoverySinkTable",
-                    field("id", INT().notNull()),
-                    field("title", VARCHAR(50)),
-                    field("author", VARCHAR(50)),
-                    field("price", dbType("FLOAT"), DOUBLE()),
-                    field("qty", INT()));
+    protected static final TableRow RECOVERY_TABLE = recoveryTable("RecoverySinkTable");
 
-    private static final long RECOVERY_RECORDS = 100;
+    protected static final long RECOVERY_RECORDS = 100;
 
-    private static final long CHECKPOINT_TIMEOUT = 300L;
+    protected static final long CHECKPOINT_TIMEOUT = 300L;
 
     private static final long RESCALE_RECORDS = 1_000;
 
@@ -104,7 +98,7 @@ class ExactlyOnceJdbcSinkTest extends BaseJdbcSinkTest {
     private static final int UPDATES = 10_000;
 
     @RegisterExtension
-    private final SharedObjectsExtension sharedObjects = SharedObjectsExtension.create();
+    protected final SharedObjectsExtension sharedObjects = SharedObjectsExtension.create();
 
     @Override
     protected <T> JdbcSink<T> finishSink(JdbcSinkBuilder<T> builder) {
@@ -154,9 +148,9 @@ class ExactlyOnceJdbcSinkTest extends BaseJdbcSinkTest {
     }
 
     /**
-     * The second checkpoint expires, which is tolerated, and a later one fails the job. The sink
-     * has prepared a transaction for each of them, and the restart from the first checkpoint must
-     * roll back both.
+     * A checkpoint expires, which is tolerated, and a later one fails the job. The sink has
+     * prepared a transaction for each of them, and the restart from the last completed checkpoint
+     * must roll back both.
      */
     @Test
     void testRecoveryAfterATolerableFailedCheckpoint() throws Exception {
@@ -256,34 +250,53 @@ class ExactlyOnceJdbcSinkTest extends BaseJdbcSinkTest {
         }
     }
 
-    private JdbcSink<BooksTable.BookEntry> recoverySink() {
-        return finishSink(
-                new JdbcSinkBuilder<BooksTable.BookEntry>()
-                        .withQueryStatement(
-                                RECOVERY_TABLE.getInsertIntoQuery(),
-                                (ps, book) -> {
-                                    ps.setInt(1, book.id);
-                                    ps.setString(2, book.title);
-                                    ps.setString(3, book.author);
-                                    ps.setDouble(4, book.price);
-                                    ps.setInt(5, book.qty);
-                                }));
+    protected static TableRow recoveryTable(String name) {
+        return tableRow(
+                name,
+                field("id", INT().notNull()),
+                field("title", VARCHAR(50)),
+                field("author", VARCHAR(50)),
+                field("price", dbType("FLOAT"), DOUBLE()),
+                field("qty", INT()));
+    }
+
+    protected JdbcSink<BooksTable.BookEntry> recoverySink() {
+        return finishSink(recoverySinkBuilder(RECOVERY_TABLE));
+    }
+
+    protected static JdbcSinkBuilder<BooksTable.BookEntry> recoverySinkBuilder(TableRow table) {
+        return new JdbcSinkBuilder<BooksTable.BookEntry>()
+                .withQueryStatement(
+                        table.getInsertIntoQuery(),
+                        (ps, book) -> {
+                            ps.setInt(1, book.id);
+                            ps.setString(2, book.title);
+                            ps.setString(3, book.author);
+                            ps.setDouble(4, book.price);
+                            ps.setInt(5, book.qty);
+                        });
     }
 
     /** Checks for prepared transactions first, as a select would wait for their locks. */
-    private void assertWrittenOnce(long records) throws SQLException {
+    protected void assertWrittenOnce(long records) throws SQLException {
+        assertNothingPrepared();
+        assertThat(written(RECOVERY_TABLE))
+                .containsExactlyInAnyOrderElementsOf(
+                        IntStream.range(0, (int) records).boxed().collect(Collectors.toList()));
+    }
+
+    protected void assertNothingPrepared() throws SQLException {
         try (SimpleXaConnectionProvider xa =
                 SimpleXaConnectionProvider.from(getMetadata().buildXaDataSource())) {
             xa.open();
             assertThat(xa.recover()).isEmpty();
         }
-        List<Integer> written =
-                RECOVERY_TABLE.selectAllTable(getMetadata()).stream()
-                        .map(row -> (Integer) row.getField(0))
-                        .collect(Collectors.toList());
-        assertThat(written)
-                .containsExactlyInAnyOrderElementsOf(
-                        IntStream.range(0, (int) records).boxed().collect(Collectors.toList()));
+    }
+
+    protected List<Integer> written(TableRow table) throws SQLException {
+        return table.selectAllTable(getMetadata()).stream()
+                .map(row -> (Integer) row.getField(0))
+                .collect(Collectors.toList());
     }
 
     /**
@@ -394,7 +407,7 @@ class ExactlyOnceJdbcSinkTest extends BaseJdbcSinkTest {
                                 .collect(Collectors.toList()));
     }
 
-    private static BooksTable.BookEntry book(Long id) {
+    protected static BooksTable.BookEntry book(Long id) {
         return new BooksTable.BookEntry(id.intValue(), "Book " + id, "Writer", id.doubleValue(), 1);
     }
 
@@ -402,16 +415,23 @@ class ExactlyOnceJdbcSinkTest extends BaseJdbcSinkTest {
      * Fails the snapshots of the given number of checkpoints, or delays all but the last one past
      * the checkpoint timeout and fails the last one. A chain takes its snapshots from the tail to
      * the head, so the sink has already prepared its transaction for those checkpoints.
+     *
+     * <p>The sink prepares nothing for a checkpoint without records. On a slow machine a checkpoint
+     * can follow the previous one that closely, or expire before the first one completes. So with
+     * {@code expire}, only checkpoints with records count, after one has completed.
      */
-    private static class FailingSnapshotMapper
+    protected static class FailingSnapshotMapper
             implements MapFunction<BooksTable.BookEntry, BooksTable.BookEntry>,
-                    CheckpointedFunction {
+                    CheckpointedFunction,
+                    CheckpointListener {
 
         private final SharedReference<AtomicInteger> failed;
         private final long firstFailingCheckpointId;
         private final int failingCheckpoints;
         private final boolean expire;
         private boolean restored;
+        private boolean completed;
+        private boolean hasRecords;
 
         FailingSnapshotMapper(
                 SharedReference<AtomicInteger> failed,
@@ -426,28 +446,52 @@ class ExactlyOnceJdbcSinkTest extends BaseJdbcSinkTest {
 
         @Override
         public BooksTable.BookEntry map(BooksTable.BookEntry book) {
+            hasRecords = true;
             return book;
         }
 
         @Override
         public void snapshotState(FunctionSnapshotContext context) throws Exception {
-            if (!restored
-                    && context.getCheckpointId() >= firstFailingCheckpointId
-                    && failed.get().get() < failingCheckpoints) {
-                int failure = failed.get().incrementAndGet();
+            boolean prepared = hasRecords;
+            hasRecords = false;
+            if (!restored && context.getCheckpointId() >= firstFailingCheckpointId) {
+                if (expire && failed.get().get() == 0 && !(completed && prepared)) {
+                    return;
+                }
+                if (expire && !prepared) {
+                    // completing it would commit the transactions of the expired ones
+                    sleepPastTimeout(context);
+                    return;
+                }
+                // check and count in one step, since several subtasks can get here at once
+                int failure =
+                        failed.get().getAndUpdate(n -> Math.min(n + 1, failingCheckpoints)) + 1;
+                if (failure > failingCheckpoints) {
+                    return;
+                }
                 if (expire && failure < failingCheckpoints) {
-                    // well past the timeout, which counts from the trigger
-                    Thread.sleep(
-                            Math.max(
-                                    0L,
-                                    context.getCheckpointTimestamp()
-                                            + CHECKPOINT_TIMEOUT
-                                            + 500L
-                                            - System.currentTimeMillis()));
+                    sleepPastTimeout(context);
                 } else {
                     throw new RuntimeException("Planned exception.");
                 }
             }
+        }
+
+        /** Well past the timeout, which counts from the trigger. */
+        private static void sleepPastTimeout(FunctionSnapshotContext context)
+                throws InterruptedException {
+            Thread.sleep(
+                    Math.max(
+                            0L,
+                            context.getCheckpointTimestamp()
+                                    + CHECKPOINT_TIMEOUT
+                                    + 500L
+                                    - System.currentTimeMillis()));
+        }
+
+        @Override
+        public void notifyCheckpointComplete(long checkpointId) {
+            completed = true;
         }
 
         @Override
