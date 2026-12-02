@@ -54,6 +54,10 @@ public class SimpleXaConnectionProvider implements XaConnectionProvider {
     private static final long serialVersionUID = 1L;
 
     private static final Logger LOG = LoggerFactory.getLogger(SimpleXaConnectionProvider.class);
+
+    /** How long {@link #isConnectionValid()} waits for the database to answer. */
+    private static final int VALIDATION_TIMEOUT_SECONDS = 5;
+
     private static final int MAX_RECOVER_CALLS = 100;
 
     private final Supplier<XADataSource> dataSourceSupplier;
@@ -103,12 +107,22 @@ public class SimpleXaConnectionProvider implements XaConnectionProvider {
 
     @Override
     public void close() throws SQLException {
-        if (connection != null) {
-            connection.close(); // close connection - likely a wrapper
-            connection = null;
-        }
         try {
-            xaConnection.close(); // close likely a pooled AND the underlying connection
+            if (connection != null) {
+                connection.close(); // close connection - likely a wrapper
+            }
+        } finally {
+            // a broken connection can fail to close, and open() must still work afterwards
+            connection = null;
+            closeXaConnection();
+        }
+    }
+
+    private void closeXaConnection() {
+        try {
+            if (xaConnection != null) {
+                xaConnection.close(); // close likely a pooled AND the underlying connection
+            }
         } catch (SQLException e) {
             // Some databases (e.g. MySQL) rollback changes on normal client disconnect which
             // causes an exception if an XA transaction was prepared. Note that resources are
@@ -136,7 +150,8 @@ public class SimpleXaConnectionProvider implements XaConnectionProvider {
 
     @Override
     public boolean isConnectionValid() throws SQLException {
-        return isOpen() && connection.isValid(connection.getNetworkTimeout());
+        // a connection that stopped answering must not block the check
+        return isOpen() && connection.isValid(VALIDATION_TIMEOUT_SECONDS);
     }
 
     @Override
@@ -192,9 +207,12 @@ public class SimpleXaConnectionProvider implements XaConnectionProvider {
                         },
                         err -> {
                             if (err.errorCode >= XAException.XA_RBBASE) {
-                                rollback(xid);
+                                // the database may have rolled it back and forgotten it already
+                                rollbackIfKnown(xid);
                             } else {
                                 LOG.warn(formatErrorMessage("end (fail)", xid, err.errorCode));
+                                // a prepared transaction can't be ended, only rolled back
+                                rollbackIfKnown(xid);
                             }
                         }));
     }
@@ -220,6 +238,25 @@ public class SimpleXaConnectionProvider implements XaConnectionProvider {
                         xid,
                         () -> xaResource.rollback(xid),
                         this::buildRollbackErrorDesc));
+    }
+
+    private void rollbackIfKnown(Xid xid) {
+        try {
+            xaResource.rollback(xid);
+        } catch (XAException e) {
+            if (e.errorCode == XAException.XAER_NOTA) {
+                return;
+            }
+            if (XaError.isHeurErrorCode(e.errorCode)) {
+                // as rollback() does, since the database reports it until it is forgotten
+                forget(xid);
+            }
+            Optional<String> rolledBack = buildRollbackErrorDesc(e);
+            if (!rolledBack.isPresent()) {
+                throw wrapException("rollback", xid, e);
+            }
+            LOG.warn(formatErrorMessage("rollback", xid, e.errorCode, rolledBack.get()));
+        }
     }
 
     private void forget(Xid xid) {
