@@ -93,6 +93,14 @@ abstract class BaseJdbcWriterTest implements DerbyTestBase {
     protected JdbcWriter<BooksTable.BookEntry> createWriter(
             JdbcConnectionProvider connectionProvider, JdbcExecutionOptions executionOptions)
             throws Exception {
+        return createWriter(connectionProvider, executionOptions, TEST_TABLE.getInsertIntoQuery());
+    }
+
+    protected JdbcWriter<BooksTable.BookEntry> createWriter(
+            JdbcConnectionProvider connectionProvider,
+            JdbcExecutionOptions executionOptions,
+            String insertQuery)
+            throws Exception {
         TaskInfo taskInfo = new TestingTaskInfo("test_task", 4, 1, 4, 0, "test_subTask", "id");
         InitContext sinkContext =
                 new TestingInitContext(JobID.fromHexString(JOBID), "test_jobName", taskInfo);
@@ -103,20 +111,17 @@ abstract class BaseJdbcWriterTest implements DerbyTestBase {
                                 TypeInformation.of(BooksTable.BookEntry.class), false));
 
         JdbcQueryStatement<BooksTable.BookEntry> queryStatement =
-                new SimpleJdbcQueryStatement<>(
-                        TEST_TABLE.getInsertIntoQuery(), TEST_TABLE.getStatementBuilder());
+                new SimpleJdbcQueryStatement<>(insertQuery, TEST_TABLE.getStatementBuilder());
 
-        JdbcWriter<BooksTable.BookEntry> writer =
-                new JdbcWriter<>(
-                        connectionProvider,
-                        executionOptions,
-                        getExactlyOnceOptions(),
-                        queryStatement,
-                        outputSerializer,
-                        getDeliveryGuarantee(),
-                        Collections.emptyList(),
-                        sinkContext);
-        return writer;
+        return new JdbcWriter<>(
+                connectionProvider,
+                executionOptions,
+                getExactlyOnceOptions(),
+                queryStatement,
+                outputSerializer,
+                getDeliveryGuarantee(),
+                Collections.emptyList(),
+                sinkContext);
     }
 
     @AfterEach

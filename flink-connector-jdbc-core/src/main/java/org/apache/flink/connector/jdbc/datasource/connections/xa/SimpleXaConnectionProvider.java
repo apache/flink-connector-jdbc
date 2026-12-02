@@ -91,18 +91,28 @@ public class SimpleXaConnectionProvider implements XaConnectionProvider {
         Preconditions.checkState(!isOpen(), "already connected");
         XADataSource ds = dataSourceSupplier.get();
         xaConnection = ds.getXAConnection();
-        xaResource = xaConnection.getXAResource();
-        if (timeoutSec != null) {
-            try {
-                xaResource.setTransactionTimeout(timeoutSec);
-            } catch (XAException e) {
-                throw new SQLException(e);
+        try {
+            xaResource = xaConnection.getXAResource();
+            if (timeoutSec != null) {
+                try {
+                    xaResource.setTransactionTimeout(timeoutSec);
+                } catch (XAException e) {
+                    throw new SQLException(e);
+                }
             }
+            connection = xaConnection.getConnection();
+            connection.setReadOnly(false);
+            connection.setAutoCommit(false);
+            Preconditions.checkState(!connection.getAutoCommit());
+        } catch (SQLException | RuntimeException e) {
+            // the pool can lose track of a provider that fails to open, so close the connection
+            try {
+                close();
+            } catch (Exception closeException) {
+                e.addSuppressed(closeException);
+            }
+            throw e;
         }
-        connection = xaConnection.getConnection();
-        connection.setReadOnly(false);
-        connection.setAutoCommit(false);
-        Preconditions.checkState(!connection.getAutoCommit());
     }
 
     @Override

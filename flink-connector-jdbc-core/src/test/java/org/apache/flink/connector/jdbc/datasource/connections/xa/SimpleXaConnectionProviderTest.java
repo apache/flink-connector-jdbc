@@ -25,6 +25,8 @@ import org.apache.flink.util.FlinkRuntimeException;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.sql.XAConnection;
 import javax.sql.XADataSource;
@@ -106,6 +108,75 @@ public abstract class SimpleXaConnectionProviderTest implements DatabaseTest {
 
         assertThatCode(xa::close).doesNotThrowAnyException();
         assertThat(xa.isOpen()).isFalse();
+    }
+
+    /** The pool can lose track of a provider that fails to open, so open() has to disconnect. */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "getXAResource",
+                "setTransactionTimeout",
+                "getConnection",
+                "setReadOnly",
+                "setAutoCommit"
+            })
+    void testCloseConnectionOfFailedOpen(String failingCall) {
+        AtomicInteger openConnections = new AtomicInteger();
+        SimpleXaConnectionProvider xa =
+                SimpleXaConnectionProvider.from(
+                        failingToOpen(
+                                getMetadata().buildXaDataSource(), failingCall, openConnections),
+                        60);
+
+        assertThatThrownBy(xa::open).hasStackTraceContaining(failingCall + " failed");
+
+        assertThat(openConnections).hasValue(0);
+        assertThat(xa.isOpen()).isFalse();
+    }
+
+    /** Fails the given call that open() makes once connected, and counts the open connections. */
+    static XADataSource failingToOpen(
+            XADataSource dataSource, String failingCall, AtomicInteger openConnections) {
+        return proxy(
+                XADataSource.class,
+                (unused, method, args) -> {
+                    Object result = invoke(method, dataSource, args);
+                    if ("getXAConnection".equals(method.getName())) {
+                        openConnections.incrementAndGet();
+                        return failingOn(XAConnection.class, result, failingCall, openConnections);
+                    }
+                    return result;
+                });
+    }
+
+    private static <T> T failingOn(
+            Class<T> type, Object target, String failingCall, AtomicInteger openConnections) {
+        return proxy(
+                type,
+                (unused, method, args) -> {
+                    if (failingCall.equals(method.getName())) {
+                        String message = failingCall + " failed";
+                        throw type == XAResource.class
+                                ? new XAException(message)
+                                : new SQLException(message);
+                    }
+                    Object result = invoke(method, target, args);
+                    switch (method.getName()) {
+                        case "getXAResource":
+                            return failingOn(
+                                    XAResource.class, result, failingCall, openConnections);
+                        case "getConnection":
+                            return failingOn(
+                                    Connection.class, result, failingCall, openConnections);
+                        case "close":
+                            if (type == XAConnection.class) {
+                                openConnections.decrementAndGet();
+                            }
+                            return result;
+                        default:
+                            return result;
+                    }
+                });
     }
 
     private static XADataSource withFailingConnectionClose(XADataSource dataSource) {

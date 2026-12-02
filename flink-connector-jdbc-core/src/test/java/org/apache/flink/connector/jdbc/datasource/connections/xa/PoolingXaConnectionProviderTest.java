@@ -25,6 +25,8 @@ import org.apache.flink.connector.jdbc.testutils.tables.templates.BooksTable;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.transaction.xa.Xid;
 
@@ -37,6 +39,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Tests for {@link PoolingXaConnectionProvider} against a database with two-phase commit. */
 public abstract class PoolingXaConnectionProviderTest implements DatabaseTest {
@@ -122,6 +125,51 @@ public abstract class PoolingXaConnectionProviderTest implements DatabaseTest {
             assertThat(xa.isConnectionValid()).isTrue();
         }
         assertThat(createdProviders).hasValue(1);
+    }
+
+    /** Every call that takes a connection from the empty pool opens one. */
+    @ParameterizedTest
+    @ValueSource(strings = {"start", "commit", "rollback", "failAndRollback", "recover"})
+    void testCloseConnectionThatFailsToOpen(String call) throws Exception {
+        Xid xid = TRANSACTION_BASE.withBranch(System.currentTimeMillis());
+        for (String failingCall : Arrays.asList("getXAResource", "getConnection")) {
+            AtomicInteger openConnections = new AtomicInteger();
+            try (PoolingXaConnectionProvider xa =
+                    PoolingXaConnectionProvider.from(
+                            () ->
+                                    SimpleXaConnectionProviderTest.failingToOpen(
+                                            getMetadata().buildXaDataSource(),
+                                            failingCall,
+                                            openConnections),
+                            null)) {
+                xa.open();
+                assertThatThrownBy(() -> call(xa, call, xid))
+                        .hasStackTraceContaining(failingCall + " failed");
+            }
+            assertThat(openConnections).as(failingCall).hasValue(0);
+        }
+    }
+
+    private static void call(XaConnectionProvider xa, String call, Xid xid) throws Exception {
+        switch (call) {
+            case "start":
+                xa.start(xid);
+                break;
+            case "commit":
+                xa.commit(xid, false);
+                break;
+            case "rollback":
+                xa.rollback(xid);
+                break;
+            case "failAndRollback":
+                xa.failAndRollback(xid);
+                break;
+            case "recover":
+                xa.recover();
+                break;
+            default:
+                throw new IllegalArgumentException(call);
+        }
     }
 
     private PoolingXaConnectionProvider newPoolingXaConnectionProvider() {
