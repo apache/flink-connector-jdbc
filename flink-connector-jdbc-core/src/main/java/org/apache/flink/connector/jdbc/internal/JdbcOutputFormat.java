@@ -202,13 +202,27 @@ public class JdbcOutputFormat<In, JdbcIn, JdbcExec extends JdbcBatchStatementExe
                     throw new IOException(e);
                 }
                 try {
-                    Thread.sleep(1000 * i);
+                    waitBeforeRetry(1000L * i);
                 } catch (InterruptedException ex) {
                     Thread.currentThread().interrupt();
                     throw new IOException(
                             "unable to flush; interrupted while doing another attempt", e);
                 }
+                if (closed) {
+                    throw new IOException("unable to flush; closed while doing another attempt", e);
+                }
             }
+        }
+    }
+
+    /**
+     * Waits on this monitor, so that close() and other writers are not blocked while backing off.
+     */
+    private void waitBeforeRetry(long millis) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
+        long remainingNanos;
+        while (!closed && (remainingNanos = deadline - System.nanoTime()) > 0) {
+            TimeUnit.NANOSECONDS.timedWait(this, remainingNanos);
         }
     }
 
@@ -225,6 +239,7 @@ public class JdbcOutputFormat<In, JdbcIn, JdbcExec extends JdbcBatchStatementExe
     public synchronized void close() {
         if (!closed) {
             closed = true;
+            notifyAll();
 
             if (this.scheduledFuture != null) {
                 scheduledFuture.cancel(false);

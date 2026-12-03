@@ -141,6 +141,28 @@ class JdbcOutputFormatRowTest extends JdbcDataTestBase {
         assertThatCode(jdbcOutputFormat::close).doesNotThrowAnyException();
     }
 
+    @Test
+    void testCloseDoesNotWaitForTheBackgroundFlushBackoff() throws Exception {
+        RefusingConnectionProvider connectionProvider = new RefusingConnectionProvider();
+        JdbcOutputFormat<Row, Row, ?> jdbcOutputFormat =
+                openOutputFormat(connectionProvider, batchOf(10, 8));
+        jdbcOutputFormat.getConnection().close();
+        connectionProvider.refuseNextReconnects(Integer.MAX_VALUE);
+        jdbcOutputFormat.writeRecord(toRow(TEST_DATA[0]));
+
+        // after the second refused reconnect the background flush backs off for two seconds
+        Deadline deadline = Deadline.fromNow(Duration.ofSeconds(30));
+        while (connectionProvider.reconnectAttempts < 2) {
+            assertThat(deadline.hasTimeLeft()).isTrue();
+            Thread.sleep(10);
+        }
+
+        long closeStartNanos = System.nanoTime();
+        jdbcOutputFormat.close();
+        assertThat(Duration.ofNanos(System.nanoTime() - closeStartNanos))
+                .isLessThan(Duration.ofSeconds(1));
+    }
+
     private static boolean backgroundFlushFailed(JdbcOutputFormat<?, ?, ?> jdbcOutputFormat) {
         try {
             jdbcOutputFormat.checkFlushException();
@@ -206,8 +228,8 @@ class JdbcOutputFormatRowTest extends JdbcDataTestBase {
                                 .withUrl(getMetadata().getJdbcUrl())
                                 .withDriverName(getMetadata().getDriverClass())
                                 .build());
-        private int remainingRefusals;
-        private int reconnectAttempts;
+        private volatile int remainingRefusals;
+        private volatile int reconnectAttempts;
 
         void refuseNextReconnects(int count) {
             remainingRefusals = count;
