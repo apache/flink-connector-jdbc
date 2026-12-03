@@ -126,7 +126,18 @@ public class JdbcWriter<IN>
                         () ->
                                 JdbcBatchStatementExecutor.simple(
                                         queryStatement.query(), queryStatement::statement));
-        this.jdbcOutput.open(outputSerializer);
+        try {
+            this.jdbcOutput.open(outputSerializer);
+        } catch (IOException | RuntimeException failure) {
+            if (deliveryGuarantee == DeliveryGuarantee.AT_LEAST_ONCE) {
+                try {
+                    this.jdbcOutput.close();
+                } catch (RuntimeException cleanupFailure) {
+                    failure.addSuppressed(cleanupFailure);
+                }
+            }
+            throw failure;
+        }
     }
 
     @Override
