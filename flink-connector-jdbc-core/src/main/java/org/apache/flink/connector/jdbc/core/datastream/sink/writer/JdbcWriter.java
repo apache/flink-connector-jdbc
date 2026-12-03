@@ -218,7 +218,6 @@ public class JdbcWriter<IN>
         } else {
             // don't jdbcOutput.close(); as we don't want neither to flush nor to close connection
             // here
-            this.jdbcOutput.checkFlushException();
             this.jdbcTransaction.close();
         }
     }

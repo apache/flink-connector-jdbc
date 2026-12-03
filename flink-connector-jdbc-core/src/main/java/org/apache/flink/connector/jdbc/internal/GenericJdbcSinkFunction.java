@@ -68,6 +68,11 @@ public class GenericJdbcSinkFunction<T> extends RichSinkFunction<T>
     }
 
     @Override
+    public void finish() throws Exception {
+        outputFormat.flush();
+    }
+
+    @Override
     public void close() {
         outputFormat.close();
     }

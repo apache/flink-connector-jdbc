@@ -31,6 +31,7 @@ import java.util.Collection;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 
 /** Smoke tests for the {@link JdbcWriter} with AtLeastOnce semantics and the underlying classes. */
 class AlLeastOnceJdbcWriterTest extends BaseJdbcWriterTest {
@@ -101,5 +102,15 @@ class AlLeastOnceJdbcWriterTest extends BaseJdbcWriterTest {
         sinkWriter.flush(false);
 
         assertThat(TEST_TABLE.selectAllTable(getMetadata().getConnection())).isEqualTo(BOOKS);
+    }
+
+    @Test
+    void testCloseWithBufferedRecordsDoesNotThrow() throws Exception {
+        // the same id twice would fail with a unique key violation if close() wrote the buffer
+        sinkWriter.write(BOOKS.get(0), writerContext);
+        sinkWriter.write(BOOKS.get(0), writerContext);
+
+        assertThatCode(sinkWriter::close).doesNotThrowAnyException();
+        assertThat(TEST_TABLE.selectAllTable(getMetadata().getConnection())).isEmpty();
     }
 }
