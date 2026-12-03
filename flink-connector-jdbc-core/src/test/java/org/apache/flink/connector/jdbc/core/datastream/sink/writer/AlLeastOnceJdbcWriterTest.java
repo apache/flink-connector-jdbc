@@ -17,20 +17,28 @@
 
 package org.apache.flink.connector.jdbc.core.datastream.sink.writer;
 
+import org.apache.flink.api.connector.sink2.WriterInitContext;
 import org.apache.flink.connector.base.DeliveryGuarantee;
 import org.apache.flink.connector.jdbc.JdbcExactlyOnceOptions;
 import org.apache.flink.connector.jdbc.JdbcExecutionOptions;
 import org.apache.flink.connector.jdbc.core.datastream.sink.committer.JdbcCommitable;
 import org.apache.flink.connector.jdbc.datasource.connections.JdbcConnectionProvider;
 import org.apache.flink.connector.jdbc.datasource.connections.SimpleJdbcConnectionProvider;
+import org.apache.flink.connector.jdbc.datasource.statements.SimpleJdbcQueryStatement;
+import org.apache.flink.connector.jdbc.internal.JdbcOutputSerializer;
 import org.apache.flink.connector.jdbc.testutils.tables.templates.BooksTable;
 
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.sql.Connection;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 
 /** Smoke tests for the {@link JdbcWriter} with AtLeastOnce semantics and the underlying classes. */
 class AlLeastOnceJdbcWriterTest extends BaseJdbcWriterTest {
@@ -53,6 +61,29 @@ class AlLeastOnceJdbcWriterTest extends BaseJdbcWriterTest {
     @Override
     protected JdbcConnectionProvider getConnectionProvider() {
         return new SimpleJdbcConnectionProvider(getMetadata().getConnectionOptions());
+    }
+
+    @Test
+    void closesConnectionAfterStatementPreparationFails() throws Exception {
+        JdbcConnectionProvider provider = getConnectionProvider();
+        try (Connection connection = provider.getOrEstablishConnection()) {
+            assertThatThrownBy(
+                            () ->
+                                    new JdbcWriter<>(
+                                            provider,
+                                            getExecutionOptions(),
+                                            getExactlyOnceOptions(),
+                                            new SimpleJdbcQueryStatement<>(
+                                                    "INSERT INTO missing_table VALUES (?)",
+                                                    TEST_TABLE.getStatementBuilder()),
+                                            JdbcOutputSerializer.of(null, false),
+                                            getDeliveryGuarantee(),
+                                            Collections.emptyList(),
+                                            mock(WriterInitContext.class)))
+                    .isInstanceOf(IOException.class)
+                    .hasMessage("unable to open JDBC writer");
+            assertThat(connection.isClosed()).isTrue();
+        }
     }
 
     @Test
