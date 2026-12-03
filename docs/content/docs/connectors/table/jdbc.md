@@ -436,6 +436,8 @@ JDBC sink will use upsert semantics rather than plain INSERT statements if prima
 
 If there are failures, the Flink job will recover and re-process from last successful checkpoint, which can lead to re-processing messages during recovery. The upsert mode is highly recommended as it helps avoid constraint violations or duplicate data if records need to be re-processed.
 
+Records still buffered when a task fails or is cancelled are not written; they are re-processed from the last successful checkpoint, so a job without checkpointing loses them. A bounded job that finishes normally writes all of its records.
+
 Aside from failure recovery, the source topic may also naturally contain multiple records over time with the same primary key, making upserts desirable.
 
 As there is no standard syntax for upsert, the following table describes the database-specific DML that is used.
