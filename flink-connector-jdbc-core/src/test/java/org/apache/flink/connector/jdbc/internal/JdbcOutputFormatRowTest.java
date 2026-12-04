@@ -18,6 +18,23 @@
 
 package org.apache.flink.connector.jdbc.internal;
 
+import static org.apache.flink.connector.jdbc.JdbcTestFixture.INSERT_TEMPLATE;
+import static org.apache.flink.connector.jdbc.JdbcTestFixture.OUTPUT_TABLE;
+import static org.apache.flink.connector.jdbc.JdbcTestFixture.TEST_DATA;
+import static org.apache.flink.connector.jdbc.utils.JdbcUtils.setRecordToStatement;
+import static org.apache.flink.util.ExceptionUtils.findThrowable;
+import static org.apache.flink.util.ExceptionUtils.findThrowableWithMessage;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.io.IOException;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.sql.Types;
+import java.time.Duration;
 import org.apache.flink.api.common.time.Deadline;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.connector.jdbc.JdbcConnectionOptions;
@@ -29,27 +46,8 @@ import org.apache.flink.connector.jdbc.datasource.connections.SimpleJdbcConnecti
 import org.apache.flink.connector.jdbc.internal.executor.JdbcBatchStatementExecutor;
 import org.apache.flink.connector.jdbc.utils.JdbcUtils;
 import org.apache.flink.types.Row;
-
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-
-import java.io.IOException;
-import java.sql.Connection;
-import java.sql.ResultSet;
-import java.sql.SQLException;
-import java.sql.Statement;
-import java.sql.Types;
-import java.time.Duration;
-
-import static org.apache.flink.connector.jdbc.JdbcTestFixture.INSERT_TEMPLATE;
-import static org.apache.flink.connector.jdbc.JdbcTestFixture.OUTPUT_TABLE;
-import static org.apache.flink.connector.jdbc.JdbcTestFixture.TEST_DATA;
-import static org.apache.flink.connector.jdbc.utils.JdbcUtils.setRecordToStatement;
-import static org.apache.flink.util.ExceptionUtils.findThrowable;
-import static org.apache.flink.util.ExceptionUtils.findThrowableWithMessage;
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatCode;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Tests {@link JdbcOutputFormat} writing {@link Row} records through {@link JdbcUtils}. */
 class JdbcOutputFormatRowTest extends JdbcDataTestBase {
@@ -157,10 +155,17 @@ class JdbcOutputFormatRowTest extends JdbcDataTestBase {
             Thread.sleep(10);
         }
 
+    int reconnectAttemptsBeforeClose = connectionProvider.reconnectAttempts;
         long closeStartNanos = System.nanoTime();
         jdbcOutputFormat.close();
         assertThat(Duration.ofNanos(System.nanoTime() - closeStartNanos))
                 .isLessThan(Duration.ofSeconds(1));
+
+    while (!backgroundFlushFailed(jdbcOutputFormat)) {
+      assertThat(deadline.hasTimeLeft()).isTrue();
+      Thread.sleep(10);
+    }
+    assertThat(connectionProvider.reconnectAttempts).isEqualTo(reconnectAttemptsBeforeClose);
     }
 
     private static boolean backgroundFlushFailed(JdbcOutputFormat<?, ?, ?> jdbcOutputFormat) {
