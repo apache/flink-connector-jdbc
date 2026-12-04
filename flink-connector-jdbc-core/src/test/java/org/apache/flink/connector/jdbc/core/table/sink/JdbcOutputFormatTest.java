@@ -64,6 +64,7 @@ import static org.apache.flink.connector.jdbc.JdbcTestFixture.SELECT_ALL_NEWBOOK
 import static org.apache.flink.connector.jdbc.JdbcTestFixture.TEST_DATA;
 import static org.apache.flink.connector.jdbc.JdbcTestFixture.TestEntry;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.entry;
 
@@ -257,9 +258,8 @@ class JdbcOutputFormatTest extends JdbcDataTestBase {
                             RowData row =
                                     buildGenericData(4, "hello", "world", 0.99, "imthewrongtype");
                             outputFormat.writeRecord(row);
-                            outputFormat.close();
+                            outputFormat.flush();
                         })
-                .rootCause()
                 .isInstanceOf(ClassCastException.class);
     }
 
@@ -299,15 +299,13 @@ class JdbcOutputFormatTest extends JdbcDataTestBase {
                                     buildGenericData(
                                             entry.id, entry.title, entry.author, 0L, entry.qty);
                             outputFormat.writeRecord(row);
-                            outputFormat.close();
+                            outputFormat.flush();
                         })
-                .rootCause()
                 .isInstanceOf(ClassCastException.class);
     }
 
     @Test
-    void testExceptionOnClose() {
-        String expectedMsg = "Writing records to JDBC failed.";
+    void testCloseAfterFailedFlushDoesNotThrow() {
         assertThatThrownBy(
                         () -> {
                             InternalJdbcConnectionOptions jdbcOptions =
@@ -350,10 +348,10 @@ class JdbcOutputFormatTest extends JdbcDataTestBase {
                             outputFormat.writeRecord(
                                     row); // writing the same record twice must yield a unique key
                             // violation.
-                            outputFormat.close();
+                            outputFormat.flush();
                         })
-                .isInstanceOf(RuntimeException.class)
-                .hasMessage(expectedMsg);
+                .isInstanceOf(IOException.class);
+        assertThatCode(outputFormat::close).doesNotThrowAnyException();
     }
 
     @Test
@@ -388,6 +386,7 @@ class JdbcOutputFormatTest extends JdbcDataTestBase {
                     buildGenericData(entry.id, entry.title, entry.author, entry.price, entry.qty));
         }
 
+        outputFormat.flush();
         outputFormat.close();
 
         try (Connection dbConn = DriverManager.getConnection(getMetadata().getJdbcUrl());
@@ -610,6 +609,7 @@ class JdbcOutputFormatTest extends JdbcDataTestBase {
                     buildGenericData(entry.id, entry.title, entry.author, entry.price, entry.qty));
         }
 
+        outputFormat.flush();
         outputFormat.close();
 
         try (Connection dbConn = DriverManager.getConnection(getMetadata().getJdbcUrl());

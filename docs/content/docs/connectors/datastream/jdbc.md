@@ -331,6 +331,10 @@ A JDBC batch is executed as soon as one of the following conditions is true:
 * the configured batch interval time is elapsed
 * the maximum batch size is reached
 * a Flink checkpoint has started
+* the input ends
+
+Records still buffered when a task fails or is cancelled are not written; they are re-processed from
+the last successful checkpoint, so a job without checkpointing loses them.
 
 ### JDBC connection parameters
 
