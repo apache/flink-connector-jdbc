@@ -103,8 +103,15 @@ public class SimpleXaConnectionProvider implements XaConnectionProvider {
 
     @Override
     public void close() throws SQLException {
+        if (xaConnection == null) {
+            return;
+        }
         if (connection != null) {
-            connection.close(); // close connection - likely a wrapper
+            try {
+                connection.close(); // close connection - likely a wrapper
+            } catch (SQLException e) {
+                LOG.warn("unable to close connection", e);
+            }
             connection = null;
         }
         try {

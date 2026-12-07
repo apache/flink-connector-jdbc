@@ -87,6 +87,12 @@ abstract class BaseJdbcWriterTest implements DerbyTestBase {
 
     @BeforeEach
     void init() throws Exception {
+        this.sinkWriter = createWriter(getConnectionProvider(), getExecutionOptions());
+    }
+
+    protected JdbcWriter<BooksTable.BookEntry> createWriter(
+            JdbcConnectionProvider connectionProvider, JdbcExecutionOptions executionOptions)
+            throws Exception {
         TaskInfo taskInfo = new TestingTaskInfo("test_task", 4, 1, 4, 0, "test_subTask", "id");
         InitContext sinkContext =
                 new TestingInitContext(JobID.fromHexString(JOBID), "test_jobName", taskInfo);
@@ -100,16 +106,17 @@ abstract class BaseJdbcWriterTest implements DerbyTestBase {
                 new SimpleJdbcQueryStatement<>(
                         TEST_TABLE.getInsertIntoQuery(), TEST_TABLE.getStatementBuilder());
 
-        this.sinkWriter =
+        JdbcWriter<BooksTable.BookEntry> writer =
                 new JdbcWriter<>(
-                        getConnectionProvider(),
-                        getExecutionOptions(),
+                        connectionProvider,
+                        executionOptions,
                         getExactlyOnceOptions(),
                         queryStatement,
                         outputSerializer,
                         getDeliveryGuarantee(),
                         Collections.emptyList(),
                         sinkContext);
+        return writer;
     }
 
     @AfterEach
