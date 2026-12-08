@@ -333,8 +333,10 @@ A JDBC batch is executed as soon as one of the following conditions is true:
 * a Flink checkpoint has started
 * the input ends
 
-Records still buffered when a task fails or is cancelled are not written; they are re-processed from
-the last successful checkpoint, so a job without checkpointing loses them.
+If a task fails or is cancelled, any records still in the buffer are not written. If a job restarts
+from its last successful checkpoint, it will process those records again. If a job does not use
+checkpointing, or if it is cancelled and does not resume from a checkpoint or savepoint, those records
+are lost.
 
 ### JDBC connection parameters
 

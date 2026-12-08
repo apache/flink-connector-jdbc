@@ -128,6 +128,7 @@ public class SimpleXaConnectionProvider implements XaConnectionProvider {
             LOG.warn("unable to close XA connection", e);
         }
         xaResource = null;
+        xaConnection = null;
     }
 
     @Override

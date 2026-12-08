@@ -18,7 +18,6 @@
 
 package org.apache.flink.connector.jdbc.internal;
 
-import org.apache.flink.api.common.time.Deadline;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.connector.jdbc.JdbcConnectionOptions;
 import org.apache.flink.connector.jdbc.JdbcDataTestBase;
@@ -45,6 +44,7 @@ import static org.apache.flink.connector.jdbc.JdbcTestFixture.INSERT_TEMPLATE;
 import static org.apache.flink.connector.jdbc.JdbcTestFixture.OUTPUT_TABLE;
 import static org.apache.flink.connector.jdbc.JdbcTestFixture.TEST_DATA;
 import static org.apache.flink.connector.jdbc.utils.JdbcUtils.setRecordToStatement;
+import static org.apache.flink.core.testutils.CommonTestUtils.waitUtil;
 import static org.apache.flink.util.ExceptionUtils.findThrowable;
 import static org.apache.flink.util.ExceptionUtils.findThrowableWithMessage;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -132,11 +132,27 @@ class JdbcOutputFormatRowTest extends JdbcDataTestBase {
         jdbcOutputFormat.writeRecord(row);
         jdbcOutputFormat.writeRecord(row);
 
-        Deadline deadline = Deadline.fromNow(Duration.ofSeconds(30));
-        while (!backgroundFlushFailed(jdbcOutputFormat)) {
-            assertThat(deadline.hasTimeLeft()).isTrue();
-            Thread.sleep(10);
-        }
+        waitForBackgroundFlushToFail(jdbcOutputFormat);
+
+        assertThatCode(jdbcOutputFormat::close).doesNotThrowAnyException();
+    }
+
+    @Test
+    void testCloseDoesNotThrowWhenClosingTheConnectionThrows() throws Exception {
+        JdbcOutputFormat<Row, Row, ?> jdbcOutputFormat =
+                openOutputFormat(
+                        new SimpleJdbcConnectionProvider(
+                                new JdbcConnectionOptions.JdbcConnectionOptionsBuilder()
+                                        .withUrl(getMetadata().getJdbcUrl())
+                                        .withDriverName(getMetadata().getDriverClass())
+                                        .build()) {
+                            @Override
+                            public void closeConnection() {
+                                super.closeConnection();
+                                throw new IllegalStateException("connection already closed");
+                            }
+                        },
+                        batchOf(0, 0));
 
         assertThatCode(jdbcOutputFormat::close).doesNotThrowAnyException();
     }
@@ -151,11 +167,10 @@ class JdbcOutputFormatRowTest extends JdbcDataTestBase {
         jdbcOutputFormat.writeRecord(toRow(TEST_DATA[0]));
 
         // after the second refused reconnect the background flush backs off for two seconds
-        Deadline deadline = Deadline.fromNow(Duration.ofSeconds(30));
-        while (connectionProvider.reconnectAttempts < 2) {
-            assertThat(deadline.hasTimeLeft()).isTrue();
-            Thread.sleep(10);
-        }
+        waitUtil(
+                () -> connectionProvider.reconnectAttempts >= 2,
+                Duration.ofSeconds(30),
+                "the background flush did not retry the reconnect");
 
         int reconnectAttemptsBeforeClose = connectionProvider.reconnectAttempts;
         long closeStartNanos = System.nanoTime();
@@ -163,11 +178,16 @@ class JdbcOutputFormatRowTest extends JdbcDataTestBase {
         assertThat(Duration.ofNanos(System.nanoTime() - closeStartNanos))
                 .isLessThan(Duration.ofSeconds(1));
 
-        while (!backgroundFlushFailed(jdbcOutputFormat)) {
-            assertThat(deadline.hasTimeLeft()).isTrue();
-            Thread.sleep(10);
-        }
+        waitForBackgroundFlushToFail(jdbcOutputFormat);
         assertThat(connectionProvider.reconnectAttempts).isEqualTo(reconnectAttemptsBeforeClose);
+    }
+
+    private static void waitForBackgroundFlushToFail(JdbcOutputFormat<?, ?, ?> jdbcOutputFormat)
+            throws Exception {
+        waitUtil(
+                () -> backgroundFlushFailed(jdbcOutputFormat),
+                Duration.ofSeconds(30),
+                "the background flush did not fail");
     }
 
     private static boolean backgroundFlushFailed(JdbcOutputFormat<?, ?, ?> jdbcOutputFormat) {

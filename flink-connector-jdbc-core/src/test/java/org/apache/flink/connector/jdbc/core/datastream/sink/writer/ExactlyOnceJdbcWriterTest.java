@@ -17,7 +17,6 @@
 
 package org.apache.flink.connector.jdbc.core.datastream.sink.writer;
 
-import org.apache.flink.api.common.time.Deadline;
 import org.apache.flink.connector.base.DeliveryGuarantee;
 import org.apache.flink.connector.jdbc.JdbcExactlyOnceOptions;
 import org.apache.flink.connector.jdbc.JdbcExecutionOptions;
@@ -33,6 +32,8 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 
+import static org.apache.flink.core.testutils.CommonTestUtils.waitUtil;
+import static org.apache.flink.util.function.FunctionUtils.uncheckedSupplier;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 
@@ -132,11 +133,10 @@ class ExactlyOnceJdbcWriterTest extends BaseJdbcWriterTest {
         // a null id fails the timed flush in the statement builder, before the database is reached
         sinkWriter.write(new BooksTable.BookEntry(null, "title", "author", 1D, 1), writerContext);
 
-        Deadline deadline = Deadline.fromNow(Duration.ofSeconds(30));
-        while (!timedFlushFailed()) {
-            assertThat(deadline.hasTimeLeft()).isTrue();
-            Thread.sleep(10);
-        }
+        waitUtil(
+                uncheckedSupplier(this::timedFlushFailed),
+                Duration.ofSeconds(30),
+                "the timed flush did not fail");
 
         assertThatCode(sinkWriter::close).doesNotThrowAnyException();
         assertThat(connectionProvider.isOpen()).isFalse();

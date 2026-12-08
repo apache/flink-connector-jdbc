@@ -35,6 +35,7 @@ import org.slf4j.LoggerFactory;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import javax.annotation.concurrent.GuardedBy;
 
 import java.io.Flushable;
 import java.io.IOException;
@@ -83,6 +84,9 @@ public class JdbcOutputFormat<In, JdbcIn, JdbcExec extends JdbcBatchStatementExe
     private transient int batchCount = 0;
     private transient volatile boolean closed = false;
 
+    @GuardedBy("this")
+    private transient boolean statementsNeedRepreparing;
+
     private transient ScheduledExecutorService scheduler;
     private transient ScheduledFuture<?> scheduledFuture;
     private transient volatile Exception flushException;
@@ -126,7 +130,7 @@ public class JdbcOutputFormat<In, JdbcIn, JdbcExec extends JdbcBatchStatementExe
                     this.scheduler.scheduleWithFixedDelay(
                             () -> {
                                 synchronized (JdbcOutputFormat.this) {
-                                    if (!closed) {
+                                    if (!closed && flushException == null) {
                                         try {
                                             flush();
                                         } catch (Exception e) {
@@ -188,10 +192,12 @@ public class JdbcOutputFormat<In, JdbcIn, JdbcExec extends JdbcBatchStatementExe
 
         for (int i = 0; i <= executionOptions.getMaxRetries(); i++) {
             try {
-                if (i > 0) {
+                if (statementsNeedRepreparing) {
                     updateExecutor(!connectionProvider.isConnectionValid());
                 }
+                statementsNeedRepreparing = true;
                 attemptFlush();
+                statementsNeedRepreparing = false;
                 batchCount = 0;
                 break;
             } catch (ClassNotFoundException e) {
@@ -254,11 +260,15 @@ public class JdbcOutputFormat<In, JdbcIn, JdbcExec extends JdbcBatchStatementExe
                 if (jdbcStatementExecutor != null) {
                     jdbcStatementExecutor.closeStatements();
                 }
-            } catch (SQLException e) {
+            } catch (Exception e) {
                 LOG.warn("Close JDBC writer failed.", e);
             }
         }
-        connectionProvider.closeConnection();
+        try {
+            connectionProvider.closeConnection();
+        } catch (Exception e) {
+            LOG.warn("Closing the JDBC connection failed.", e);
+        }
     }
 
     public void updateExecutor(boolean reconnect) throws SQLException, ClassNotFoundException {
