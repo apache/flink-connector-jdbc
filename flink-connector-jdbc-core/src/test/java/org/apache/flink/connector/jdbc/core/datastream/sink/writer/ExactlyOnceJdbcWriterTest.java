@@ -27,11 +27,15 @@ import org.apache.flink.connector.jdbc.testutils.tables.templates.BooksTable;
 
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 
+import static org.apache.flink.core.testutils.CommonTestUtils.waitUtil;
+import static org.apache.flink.util.function.FunctionUtils.uncheckedSupplier;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 
 /** Smoke tests for the {@link JdbcWriter} with ExactlyOnce semantics and the underlying classes. */
 class ExactlyOnceJdbcWriterTest extends BaseJdbcWriterTest {
@@ -112,6 +116,39 @@ class ExactlyOnceJdbcWriterTest extends BaseJdbcWriterTest {
 
         sinkWriter.snapshotState(1L);
         assertThat(sinkWriter.snapshotState(2L).get(0).getHanging()).isEmpty();
+    }
+
+    @Test
+    void testCloseAfterFailedTimedFlushClosesTheTransaction() throws Exception {
+        SimpleXaConnectionProvider connectionProvider =
+                (SimpleXaConnectionProvider) getConnectionProvider();
+        sinkWriter.close();
+        sinkWriter =
+                createWriter(
+                        connectionProvider,
+                        JdbcExecutionOptions.builder()
+                                .withBatchIntervalMs(10)
+                                .withMaxRetries(0)
+                                .build());
+        // a null id fails the timed flush in the statement builder, before the database is reached
+        sinkWriter.write(new BooksTable.BookEntry(null, "title", "author", 1D, 1), writerContext);
+
+        waitUtil(
+                uncheckedSupplier(this::timedFlushFailed),
+                Duration.ofSeconds(30),
+                "the timed flush did not fail");
+
+        assertThatCode(sinkWriter::close).doesNotThrowAnyException();
+        assertThat(connectionProvider.isOpen()).isFalse();
+    }
+
+    private boolean timedFlushFailed() throws Exception {
+        try {
+            sinkWriter.flush(false);
+            return false;
+        } catch (RuntimeException e) {
+            return true;
+        }
     }
 
     protected void checkPreCommitWithSnapshot(long checkpointId, boolean hasCommit)

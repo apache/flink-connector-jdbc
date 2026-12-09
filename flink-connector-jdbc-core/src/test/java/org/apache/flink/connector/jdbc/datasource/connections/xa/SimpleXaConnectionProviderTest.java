@@ -25,8 +25,14 @@ import org.apache.flink.connector.jdbc.testutils.tables.templates.BooksTable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import javax.sql.XAConnection;
+import javax.sql.XADataSource;
 import javax.transaction.xa.Xid;
 
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
@@ -37,6 +43,7 @@ import java.util.Comparator;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 
 /** Tests for {@link SimpleXaConnectionProvider} against a database with two-phase commit. */
 public abstract class SimpleXaConnectionProviderTest implements DatabaseTest {
@@ -72,6 +79,72 @@ public abstract class SimpleXaConnectionProviderTest implements DatabaseTest {
             for (Xid xid : xa.recover()) {
                 xa.rollback(xid);
             }
+        }
+    }
+
+    @Test
+    void testCloseBeforeOpenDoesNotThrow() {
+        SimpleXaConnectionProvider xa =
+                SimpleXaConnectionProvider.from(getMetadata().buildXaDataSource());
+
+        assertThatCode(xa::close).doesNotThrowAnyException();
+    }
+
+    @Test
+    void testCloseDoesNotThrowWhenTheConnectionFailsToClose() throws SQLException {
+        SimpleXaConnectionProvider xa =
+                SimpleXaConnectionProvider.from(
+                        withFailingConnectionClose(getMetadata().buildXaDataSource()));
+        xa.open();
+
+        assertThatCode(xa::close).doesNotThrowAnyException();
+        assertThat(xa.isOpen()).isFalse();
+    }
+
+    private static XADataSource withFailingConnectionClose(XADataSource dataSource) {
+        return proxy(
+                XADataSource.class,
+                (unused, method, args) -> {
+                    Object result = invoke(method, dataSource, args);
+                    return "getXAConnection".equals(method.getName())
+                            ? withFailingConnectionClose((XAConnection) result)
+                            : result;
+                });
+    }
+
+    private static XAConnection withFailingConnectionClose(XAConnection xaConnection) {
+        return proxy(
+                XAConnection.class,
+                (unused, method, args) -> {
+                    Object result = invoke(method, xaConnection, args);
+                    return "getConnection".equals(method.getName())
+                            ? failingOnClose((Connection) result)
+                            : result;
+                });
+    }
+
+    private static Connection failingOnClose(Connection connection) {
+        return proxy(
+                Connection.class,
+                (unused, method, args) -> {
+                    Object result = invoke(method, connection, args);
+                    if ("close".equals(method.getName())) {
+                        throw new SQLException("simulated close failure");
+                    }
+                    return result;
+                });
+    }
+
+    private static <T> T proxy(Class<T> type, InvocationHandler handler) {
+        return type.cast(
+                Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type}, handler));
+    }
+
+    private static Object invoke(Method method, Object target, Object[] args) throws Throwable {
+        try {
+            return method.invoke(target, args);
+        } catch (InvocationTargetException e) {
+            throw e.getCause();
         }
     }
 

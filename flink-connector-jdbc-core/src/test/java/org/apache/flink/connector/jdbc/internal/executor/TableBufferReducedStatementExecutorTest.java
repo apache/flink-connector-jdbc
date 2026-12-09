@@ -18,12 +18,18 @@
 
 package org.apache.flink.connector.jdbc.internal.executor;
 
+import org.apache.flink.connector.jdbc.JdbcExecutionOptions;
+import org.apache.flink.connector.jdbc.JdbcTestBase;
 import org.apache.flink.connector.jdbc.core.database.dialect.JdbcDialectConverter;
+import org.apache.flink.connector.jdbc.datasource.connections.JdbcConnectionProvider;
 import org.apache.flink.connector.jdbc.derby.database.dialect.DerbyDialect;
+import org.apache.flink.connector.jdbc.internal.JdbcOutputFormat;
+import org.apache.flink.connector.jdbc.internal.JdbcOutputSerializer;
 import org.apache.flink.connector.jdbc.statement.StatementFactory;
 import org.apache.flink.table.data.GenericRowData;
 import org.apache.flink.table.data.RowData;
 import org.apache.flink.table.data.StringData;
+import org.apache.flink.table.runtime.typeutils.InternalTypeInfo;
 import org.apache.flink.table.types.logical.IntType;
 import org.apache.flink.table.types.logical.RowType;
 import org.apache.flink.table.types.logical.VarCharType;
@@ -34,13 +40,17 @@ import org.junit.jupiter.api.Test;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
 import java.util.List;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
+import static org.apache.flink.core.testutils.CommonTestUtils.waitUtil;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -207,6 +217,47 @@ class TableBufferReducedStatementExecutorTest {
     }
 
     @Test
+    void aFlushDuringTheRetryBackoffDoesNotRunTheFailedAttemptsDeletes() throws Exception {
+        JdbcOutputFormat<RowData, RowData, TableBufferReducedStatementExecutor> outputFormat =
+                new JdbcOutputFormat<>(
+                        new NullConnectionProvider(),
+                        JdbcExecutionOptions.builder()
+                                .withBatchIntervalMs(0)
+                                .withMaxRetries(3)
+                                .build(),
+                        () -> executor);
+        outputFormat.open(
+                JdbcOutputSerializer.of(
+                        JdbcTestBase.getSerializer(
+                                InternalTypeInfo.of(RowType.of(new IntType(), new VarCharType())),
+                                false)));
+        outputFormat.writeRecord(row(RowKind.DELETE, 1, "a"));
+        upsert.failNextExecute(new SQLException("deadlock"));
+        upsert.failNextExecute(new SQLException("deadlock"));
+
+        FutureTask<Void> backgroundFlush =
+                new FutureTask<>(
+                        () -> {
+                            outputFormat.flush();
+                            return null;
+                        });
+        Thread backgroundFlushThread = new Thread(backgroundFlush);
+        backgroundFlushThread.start();
+        waitUtil(
+                () -> backgroundFlushThread.getState() == Thread.State.TIMED_WAITING,
+                Duration.ofSeconds(30),
+                "the background flush did not back off after its second failed attempt");
+
+        outputFormat.writeRecord(row(RowKind.INSERT, 1, "b"));
+        outputFormat.flush();
+        backgroundFlush.get(30, TimeUnit.SECONDS);
+        outputFormat.close();
+
+        assertThat(upsert.executed).containsExactly(list(row(RowKind.INSERT, 1, "b")));
+        assertThat(delete.executed).containsExactly(list());
+    }
+
+    @Test
     void prepareAndCloseReachBothExecutors() throws SQLException {
         assertThat(upsert.prepareCalls).isEqualTo(1);
         assertThat(delete.prepareCalls).isEqualTo(1);
@@ -262,6 +313,32 @@ class TableBufferReducedStatementExecutorTest {
 
     private static List<RowData> list(RowData... rows) {
         return Arrays.asList(rows);
+    }
+
+    private static final class NullConnectionProvider implements JdbcConnectionProvider {
+
+        @Override
+        public Connection getConnection() {
+            return null;
+        }
+
+        @Override
+        public boolean isConnectionValid() {
+            return true;
+        }
+
+        @Override
+        public Connection getOrEstablishConnection() {
+            return null;
+        }
+
+        @Override
+        public void closeConnection() {}
+
+        @Override
+        public Connection reestablishConnection() {
+            return null;
+        }
     }
 
     /**

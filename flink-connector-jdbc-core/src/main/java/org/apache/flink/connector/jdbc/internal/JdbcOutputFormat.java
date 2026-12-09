@@ -35,6 +35,7 @@ import org.slf4j.LoggerFactory;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import javax.annotation.concurrent.GuardedBy;
 
 import java.io.Flushable;
 import java.io.IOException;
@@ -83,6 +84,9 @@ public class JdbcOutputFormat<In, JdbcIn, JdbcExec extends JdbcBatchStatementExe
     private transient int batchCount = 0;
     private transient volatile boolean closed = false;
 
+    @GuardedBy("this")
+    private transient boolean statementsNeedRepreparing;
+
     private transient ScheduledExecutorService scheduler;
     private transient ScheduledFuture<?> scheduledFuture;
     private transient volatile Exception flushException;
@@ -126,7 +130,7 @@ public class JdbcOutputFormat<In, JdbcIn, JdbcExec extends JdbcBatchStatementExe
                     this.scheduler.scheduleWithFixedDelay(
                             () -> {
                                 synchronized (JdbcOutputFormat.this) {
-                                    if (!closed) {
+                                    if (!closed && flushException == null) {
                                         try {
                                             flush();
                                         } catch (Exception e) {
@@ -188,28 +192,43 @@ public class JdbcOutputFormat<In, JdbcIn, JdbcExec extends JdbcBatchStatementExe
 
         for (int i = 0; i <= executionOptions.getMaxRetries(); i++) {
             try {
+                if (statementsNeedRepreparing) {
+                    updateExecutor(!connectionProvider.isConnectionValid());
+                }
+                statementsNeedRepreparing = true;
                 attemptFlush();
+                statementsNeedRepreparing = false;
                 batchCount = 0;
                 break;
+            } catch (ClassNotFoundException e) {
+                throw new IOException("Unable to update JDBC statement executor", e);
             } catch (SQLException e) {
-                LOG.error("JDBC executeBatch error, retry times = {}", i, e);
+                LOG.error("JDBC flush attempt {} failed", i, e);
                 if (i >= executionOptions.getMaxRetries()) {
                     throw new IOException(e);
                 }
                 try {
-                    updateExecutor(!connectionProvider.isConnectionValid());
-                } catch (Exception exception) {
-                    LOG.error("Attempt to update the JDBC statement executor failed.", exception);
-                    throw new IOException("Unable to update JDBC statement executor", exception);
-                }
-                try {
-                    Thread.sleep(1000 * i);
+                    waitBeforeRetry(1000L * i);
                 } catch (InterruptedException ex) {
                     Thread.currentThread().interrupt();
                     throw new IOException(
                             "unable to flush; interrupted while doing another attempt", e);
                 }
+                if (closed) {
+                    throw new IOException("unable to flush; closed while doing another attempt", e);
+                }
             }
+        }
+    }
+
+    /**
+     * Waits on this monitor, so that close() and other writers are not blocked while backing off.
+     */
+    private void waitBeforeRetry(long millis) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
+        long remainingNanos;
+        while (!closed && (remainingNanos = deadline - System.nanoTime()) > 0) {
+            TimeUnit.NANOSECONDS.timedWait(this, remainingNanos);
         }
     }
 
@@ -217,11 +236,16 @@ public class JdbcOutputFormat<In, JdbcIn, JdbcExec extends JdbcBatchStatementExe
         jdbcStatementExecutor.executeBatch();
     }
 
-    /** Executes prepared statement and closes all resources of this instance. */
+    /**
+     * Closes all resources without writing buffered records, which callers flush before a normal
+     * end. Never throws: since FLINK-38180 an exception thrown while cleaning up a failed task
+     * shuts down the TaskManager.
+     */
     @Override
     public synchronized void close() {
         if (!closed) {
             closed = true;
+            notifyAll();
 
             if (this.scheduledFuture != null) {
                 scheduledFuture.cancel(false);
@@ -229,32 +253,31 @@ public class JdbcOutputFormat<In, JdbcIn, JdbcExec extends JdbcBatchStatementExe
             }
 
             if (batchCount > 0) {
-                try {
-                    flush();
-                } catch (Exception e) {
-                    LOG.warn("Writing records to JDBC failed.", e);
-                    throw new RuntimeException("Writing records to JDBC failed.", e);
-                }
+                LOG.warn("Closing the JDBC writer with {} unflushed records.", batchCount);
             }
 
             try {
                 if (jdbcStatementExecutor != null) {
                     jdbcStatementExecutor.closeStatements();
                 }
-            } catch (SQLException e) {
+            } catch (Exception e) {
                 LOG.warn("Close JDBC writer failed.", e);
             }
         }
-        connectionProvider.closeConnection();
-        checkFlushException();
+        try {
+            connectionProvider.closeConnection();
+        } catch (Exception e) {
+            LOG.warn("Closing the JDBC connection failed.", e);
+        }
     }
 
     public void updateExecutor(boolean reconnect) throws SQLException, ClassNotFoundException {
-        jdbcStatementExecutor.closeStatements();
-        jdbcStatementExecutor.prepareStatements(
+        Connection connection =
                 reconnect
                         ? connectionProvider.reestablishConnection()
-                        : connectionProvider.getConnection());
+                        : connectionProvider.getConnection();
+        jdbcStatementExecutor.closeStatements();
+        jdbcStatementExecutor.prepareStatements(connection);
     }
 
     /** Returns configured {@code JdbcExecutionOptions}. */
