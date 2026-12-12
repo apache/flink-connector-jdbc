@@ -1148,5 +1148,7 @@ PostgreSQL 的 `JSON` 和 `JSONB` 列以其文本表示形式读取。`UUID` 列
 在 DDL 中将这类列声明为 `STRING` 同样可以工作。sink 会以字符串形式绑定这三种类型的参数，而 PostgreSQL
 会拒绝向这些类型的列写入字符串，除非 JDBC URL 设置了 `stringtype=unspecified`，例如
 `'url' = 'jdbc:postgresql://localhost:5432/mydb?stringtype=unspecified'`。
+这一点不适用于数组：sink 会将元素类型为 `CHAR` 或 `VARCHAR` 的数组绑定为 `text[]`，
+因此即使设置了 `stringtype=unspecified`，也无法写入 `uuid[]`、`jsonb[]` 或枚举数组列。
 
 {{< top >}}
