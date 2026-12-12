@@ -101,8 +101,11 @@ public class PostgresDialectConverter extends AbstractDialectConverter {
     }
 
     /**
-     * Returns how to write the elements of an array, mirroring the conversions of {@link
-     * #createExternalConverter} for single values, or null if the element type is not supported.
+     * Returns how to write the elements of an array, or null if the element type is not supported.
+     *
+     * <p>The conversions mirror those of {@link #createExternalConverter} for single values, except
+     * for TIME: the scalar path binds {@code Time.valueOf(LocalTime)}, which drops the
+     * milliseconds, while array elements keep them. This difference is intentional.
      */
     private ArrayElementWriter createArrayElementWriter(LogicalType elementType) {
         switch (elementType.getTypeRoot()) {
@@ -129,6 +132,7 @@ public class PostgresDialectConverter extends AbstractDialectConverter {
                         element -> ((DecimalData) element).toBigDecimal());
             case CHAR:
             case VARCHAR:
+                // Binds text[], so uuid[], jsonb[] and enum array columns cannot be written.
                 return new ArrayElementWriter("text", String.class, Object::toString);
             case BINARY:
             case VARBINARY:

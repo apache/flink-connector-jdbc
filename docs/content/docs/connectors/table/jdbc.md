@@ -1148,5 +1148,7 @@ mapped to `VARCHAR(36)`; declaring such a column as `STRING` in the DDL also wor
 all three as strings, which PostgreSQL rejects for these column types unless the JDBC URL sets
 `stringtype=unspecified`, for example
 `'url' = 'jdbc:postgresql://localhost:5432/mydb?stringtype=unspecified'`.
+This does not apply to arrays: the sink binds arrays of `CHAR` or `VARCHAR` elements as `text[]`,
+so it cannot write `uuid[]`, `jsonb[]` or enum array columns, even with `stringtype=unspecified`.
 
 {{< top >}}
