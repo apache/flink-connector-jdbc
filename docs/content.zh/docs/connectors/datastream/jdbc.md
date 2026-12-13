@@ -494,15 +494,13 @@ Please also take Oracle connection pooling into account.
 
 ## Lineage
 
-`JdbcSource` and `JdbcSink` expose lineage information as described in
-[FLIP-314](https://cwiki.apache.org/confluence/display/FLINK/FLIP-314%3A+Support+Customized+Job+Lineage+Listener),
-as do the Table API source and lookup function. No configuration is needed on the connector side; the
-information is delivered to any `JobStatusChangedListener` registered in the cluster.
+`JdbcSource` 和 `JdbcSink` 按
+[FLIP-314](https://cwiki.apache.org/confluence/display/FLINK/FLIP-314%3A+Support+Customized+Job+Lineage+Listener)
+暴露 lineage 信息。Table API 的 source 和 lookup function 也会暴露。connector 端无需配置。
+这些信息会发送给集群中注册的任意 `JobStatusChangedListener`。
 
-The dataset name is derived from the queries the job executes. The dataset namespace is derived
-from the JDBC URL, but only when the connector opens connections from that URL itself, i.e. a
-`JdbcSource` configured with `setDBUrl` or a `JdbcSink` built with
-`buildAtLeastOnce(JdbcConnectionOptions)`. With `buildExactlyOnce` or a custom
-`JdbcConnectionProvider` the namespace is empty.
+默认情况下，数据集名称来自作业执行的 SQL 查询。如果 `JdbcSource` 基于查询构建，而解析器返回的名称错误或为空，请调用 `JdbcSourceBuilder#setLineageTableName` 指定名称。例如，查询包含 join，或表名使用 SQL Server 的方括号引用时会遇到这种情况。Table API 的 source 和 lookup function 报告配置的 `table-name`。
+
+如果 connector 自己从 JDBC URL 打开连接，数据集 namespace 来自该 JDBC URL。这适用于通过 `setDBUrl` 配置的 `JdbcSource` 和通过 `buildAtLeastOnce(JdbcConnectionOptions)` 构建的 `JdbcSink`。使用 `buildExactlyOnce` 或自定义 `JdbcConnectionProvider` 时，namespace 为空。
 
 {{< top >}}

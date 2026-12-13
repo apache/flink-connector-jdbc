@@ -159,6 +159,25 @@ class JdbcSourceITCase extends JdbcDataTestBase implements JdbcITCaseBase {
         assertThat(lineageVertex.datasets().get(0).namespace()).isEqualTo("derby:memory:test");
     }
 
+    /** The configured table name takes precedence over the name from the SQL parser. */
+    @Test
+    void testGetLineageVertexWithConfiguredTableName() {
+        String tableName = "[lineage-t]";
+        JdbcSource<TestEntry> jdbcSource =
+                JdbcSource.<TestEntry>builder()
+                        .setTypeInformation(TypeInformation.of(TestEntry.class))
+                        .setSql("select * from " + tableName)
+                        .setLineageTableName(tableName)
+                        .setDBUrl(getMetadata().getJdbcUrl())
+                        .setDriverName(getMetadata().getDriverClass())
+                        .setResultExtractor(extractor)
+                        .build();
+
+        SourceLineageVertex lineageVertex = (SourceLineageVertex) jdbcSource.getLineageVertex();
+        assertThat(lineageVertex.datasets()).hasSize(1);
+        assertThat(lineageVertex.datasets().get(0).name()).isEqualTo(tableName);
+    }
+
     /** A sink function to collect the records. */
     @Test
     void testReadWithSplitterWithoutParameters() throws Exception {
