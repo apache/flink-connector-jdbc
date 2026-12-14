@@ -216,7 +216,8 @@ public class JdbcWriter<IN>
         if (deliveryGuarantee != DeliveryGuarantee.EXACTLY_ONCE) {
             this.jdbcOutput.close();
         } else {
-            // the XA transaction owns the connection; the leaked flush timer is FLINK-41815
+            // Stop the flush timer and statements before XaTransaction closes the XA connection.
+            this.jdbcOutput.close(false);
             this.jdbcTransaction.close();
         }
     }

@@ -243,6 +243,15 @@ public class JdbcOutputFormat<In, JdbcIn, JdbcExec extends JdbcBatchStatementExe
      */
     @Override
     public synchronized void close() {
+        close(true);
+    }
+
+    /**
+     * Closes all resources without writing buffered records, and optionally closes the underlying
+     * connection. Never throws: since FLINK-38180 an exception thrown while cleaning up a failed
+     * task shuts down the TaskManager.
+     */
+    public synchronized void close(boolean closeConnection) {
         if (!closed) {
             closed = true;
             notifyAll();
@@ -264,10 +273,12 @@ public class JdbcOutputFormat<In, JdbcIn, JdbcExec extends JdbcBatchStatementExe
                 LOG.warn("Close JDBC writer failed.", e);
             }
         }
-        try {
-            connectionProvider.closeConnection();
-        } catch (Exception e) {
-            LOG.warn("Closing the JDBC connection failed.", e);
+        if (closeConnection) {
+            try {
+                connectionProvider.closeConnection();
+            } catch (Exception e) {
+                LOG.warn("Closing the JDBC connection failed.", e);
+            }
         }
     }
 

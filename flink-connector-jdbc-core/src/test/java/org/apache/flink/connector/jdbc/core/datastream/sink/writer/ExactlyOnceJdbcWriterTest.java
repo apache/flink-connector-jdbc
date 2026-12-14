@@ -31,6 +31,8 @@ import java.time.Duration;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.apache.flink.core.testutils.CommonTestUtils.waitUtil;
 import static org.apache.flink.util.function.FunctionUtils.uncheckedSupplier;
@@ -140,6 +142,43 @@ class ExactlyOnceJdbcWriterTest extends BaseJdbcWriterTest {
 
         assertThatCode(sinkWriter::close).doesNotThrowAnyException();
         assertThat(connectionProvider.isOpen()).isFalse();
+    }
+
+    @Test
+    void testCloseWithBatchIntervalStopsFlushScheduler() throws Exception {
+        SimpleXaConnectionProvider connectionProvider =
+                (SimpleXaConnectionProvider) getConnectionProvider();
+        sinkWriter.close();
+
+        Set<Thread> existingThreads = liveFlushSchedulerThreads();
+        sinkWriter =
+                createWriter(
+                        connectionProvider,
+                        JdbcExecutionOptions.builder()
+                                .withBatchIntervalMs(10)
+                                .withMaxRetries(0)
+                                .build());
+        sinkWriter.write(BOOKS.get(0), writerContext);
+
+        Set<Thread> createdThreads =
+                liveFlushSchedulerThreads().stream()
+                        .filter(t -> !existingThreads.contains(t))
+                        .collect(Collectors.toSet());
+        assertThat(createdThreads).hasSize(1);
+
+        assertThatCode(sinkWriter::close).doesNotThrowAnyException();
+        assertThat(connectionProvider.isOpen()).isFalse();
+        waitUtil(
+                () -> createdThreads.stream().noneMatch(Thread::isAlive),
+                Duration.ofSeconds(10),
+                "the flush scheduler thread was not stopped");
+        assertThat(TEST_TABLE.selectAllTable(getMetadata().getConnection())).isEmpty();
+    }
+
+    private static Set<Thread> liveFlushSchedulerThreads() {
+        return Thread.getAllStackTraces().keySet().stream()
+                .filter(t -> t.isAlive() && t.getName().startsWith("jdbc-upsert-output-format"))
+                .collect(Collectors.toSet());
     }
 
     private boolean timedFlushFailed() throws Exception {
