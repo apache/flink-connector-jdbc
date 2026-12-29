@@ -480,6 +480,8 @@ In `BATCH` mode, the committer commits at the end of input. After a restart it g
 It can't tell those from transactions the database lost, so it skips them too and logs a warning.
 A job in `AUTOMATIC` mode without checkpointing is treated the same way, also when an unbounded source makes it run as `STREAMING`. A restart there re-runs the writers, so only a transaction the database lost gets skipped.
 The sink can't tell that a job in `AUTOMATIC` mode with checkpointing runs as `BATCH`. A restarted committer then fails on the first transaction it already committed. Commit the remaining prepared transactions by hand, with `COMMIT PREPARED '<gid>'` on PostgreSQL or `XA COMMIT` on MySQL. Set `execution.runtime-mode` to `BATCH` for such a job.
+In `BATCH` mode, a writer that runs again after its transaction was committed writes the rows of that transaction a second time, and the sink can't detect it. With the default failover strategy, this happens if a task fails after the first commit, also a task in another branch of the job, and Flink has to run the writer again because results it needs are lost, for example with their TaskManager. With `jobmanager.execution.failover-strategy` set to `full`, any task failure after the first commit causes it.
+An upsert statement avoids the duplicates if the rerun produces the same keys. A plain insert into a table with a unique key fails the job instead.
 
 **ATTENTION:** The exactly-once sink requires `JdbcExecutionOptions.maxRetries` to be set to `0`.
 The default is `3`, so set it explicitly with `JdbcExecutionOptions.builder().withMaxRetries(0)`;
