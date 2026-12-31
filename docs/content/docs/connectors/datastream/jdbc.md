@@ -471,9 +471,36 @@ The same happens if a checkpoint takes longer than the lock timeout. PostgreSQL 
 
 A restarted job rolls back the transactions that its failed attempt prepared for checkpoints that never completed.
 If the database refuses one of these rollbacks, for example because another user prepared the transaction, the restart fails until the transaction is rolled back by hand.
-After a restart at another parallelism, the transactions of checkpoints after the restored one keep their locks until they are rolled back by hand. So do those that an earlier job left behind, for example when a savepoint is restored into a new job.
+To also roll back the transactions that an earlier job left behind, give the sink a transaction id prefix. That covers a savepoint or a retained checkpoint restored into a new job, and a restart at another parallelism.
+
+```java
+JdbcExactlyOnceOptions.builder()
+    .withTransactionIdPrefix("books-sink")
+    .build();
+```
+
+Keep the prefix the same across restarts, and don't use it for another sink that writes to the same database. It is at most 43 bytes in UTF-8.
+
+When a job starts, its sink rolls back prepared transactions that started after the restored checkpoint, or all of them if the job starts without state. The prefix and the job id decide which ones:
+
+| Prepared by a sink | Rolled back by a sink                                                                                                                    |
+|:-------------------|:-----------------------------------------------------------------------------------------------------------------------------------------|
+| with a prefix      | with the same prefix, whatever the job id and the parallelism                                                                            |
+| without a prefix   | with the same job id, also if it has a prefix itself. At another parallelism it only finds the first ones after the restored checkpoint. |
+
+If another job still has to commit them, their records are lost. That job doesn't fail when it restores its checkpoint. It only logs a warning that the transaction is unknown, as it also does for a transaction that was committed just before the failure.
+So a new job needs a new prefix if:
+- it runs at the same time as the other job, as in a blue/green deployment, or
+- it doesn't restore the latest checkpoint or savepoint of the other job, and you may still do so later. If the other job left no prepared transactions behind, for example because it was stopped with a savepoint, the new job can keep the prefix.
+
+If the other job has no prefix, a new prefix is not enough and the new job needs another job id. Jobs have the same job id if it is pinned, or if they run in Application Mode with high availability and the same cluster id.
+
+A single job can lose records the same way. If it fails over after a savepoint and before the next checkpoint completes, it rolls back the transactions of that savepoint. Restoring that savepoint then loses their records, unless the job has written them again. So take a new savepoint after such a failover, or restore the latest checkpoint.
+
+All other prepared transactions keep their locks until a restore of their job completes them or you roll them back by hand. The sink logs a warning about those without a prefix, but not about those under another prefix.
 On PostgreSQL, list them with `SELECT gid FROM pg_prepared_xacts` and roll them back with `ROLLBACK PREPARED '<gid>'`. On MySQL, use `XA RECOVER CONVERT XID` and `XA ROLLBACK`.
-The global transaction id starts with the job id (16 bytes) and the subtask index (4 bytes). The branch qualifier starts with the sink parallelism (4 bytes) and the id of the last checkpoint before the transaction started (8 bytes). PostgreSQL shows both in base64 in the gid, after the format id and separated by `_`, and MySQL shows them in hex.
+The global transaction id starts with the job id (16 bytes) and the subtask index (4 bytes). The branch qualifier starts with the sink parallelism (4 bytes) and the id of the last checkpoint before the transaction started (8 bytes). With a prefix, the format id is 203 and the global transaction id starts with the length of the prefix (1 byte) and the prefix, followed by the job id and the subtask index.
+PostgreSQL shows the global transaction id and the branch qualifier in base64 in the gid, after the format id and separated by `_`, and MySQL shows them in hex.
 Only roll back those with the restored checkpoint id or a higher one: the committer commits the others after the restore, and skips any that are gone. Never roll back those with the job id of a job that runs and the parallelism of one of its exactly-once sinks.
 
 In `BATCH` mode, the committer commits at the end of input. After a restart it gets all transactions again and skips the ones the database doesn't know, as it may have committed them before the failure.
