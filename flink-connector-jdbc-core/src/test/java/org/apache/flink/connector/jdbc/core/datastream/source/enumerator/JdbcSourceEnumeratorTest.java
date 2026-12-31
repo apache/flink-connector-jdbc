@@ -20,6 +20,7 @@ package org.apache.flink.connector.jdbc.core.datastream.source.enumerator;
 
 import org.apache.flink.api.connector.source.Boundedness;
 import org.apache.flink.api.connector.source.SplitEnumeratorContext;
+import org.apache.flink.connector.jdbc.core.datastream.source.enumerator.splitter.PreparedSplitterEnumerator;
 import org.apache.flink.connector.jdbc.core.datastream.source.enumerator.splitter.SplitterEnumerator;
 import org.apache.flink.connector.jdbc.core.datastream.source.split.CheckpointedOffset;
 import org.apache.flink.connector.jdbc.core.datastream.source.split.JdbcSourceSplit;
@@ -30,6 +31,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.io.Serializable;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -91,6 +93,49 @@ class JdbcSourceEnumeratorTest {
 
         assertThat(context.getSplitAssignments().get(1).getAssignedSplits()).contains(split);
         assertThat(context.getSplitAssignments().get(1).hasReceivedNoMoreSplitsSignal()).isTrue();
+    }
+
+    @Test
+    void testRestartedReaderOnlyGetsSplitsItRequests() throws Exception {
+        final SplitterEnumerator splitter =
+                PreparedSplitterEnumerator.of("select 1", new Serializable[][] {{0}});
+        final JdbcSourceEnumerator enumerator =
+                new JdbcSourceEnumerator(context, splitter, null, new ArrayList<>());
+        enumerator.start();
+        context.registerReader(1, "somehost");
+        enumerator.addReader(1);
+        enumerator.handleSplitRequest(1, "somehost");
+
+        // The reader fails while it waits, and restarts with a split from its state.
+        enumerator.addSplitsBack(Collections.emptyList(), 1);
+        enumerator.addReader(1);
+        context.triggerAllActions();
+        assertThat(context.getSplitAssignments()).doesNotContainKey(1);
+        assertThat(enumerator.snapshotState(1L).getRemainingSplits()).hasSize(1);
+
+        enumerator.handleSplitRequest(1, "somehost");
+        assertThat(context.getSplitAssignments().get(1).getAssignedSplits()).hasSize(1);
+    }
+
+    @Test
+    void testNoMoreSplitsWhileAReaderIsDown() throws Exception {
+        final JdbcSourceEnumerator enumerator =
+                new JdbcSourceEnumerator(
+                        context,
+                        PreparedSplitterEnumerator.of("select 1"),
+                        null,
+                        new ArrayList<>());
+        enumerator.start();
+        for (int reader : new int[] {1, 0}) {
+            context.registerReader(reader, "somehost");
+            enumerator.addReader(reader);
+            enumerator.handleSplitRequest(reader, "somehost");
+        }
+
+        // Reader 1 gets the only split. Flink fails the job if reader 0 is signalled now.
+        context.registeredReaders().remove(0);
+        context.triggerAllActions();
+        assertThat(context.getSplitAssignments()).containsOnlyKeys(1);
     }
 
     private static JdbcSourceSplit createRandomSplit() {

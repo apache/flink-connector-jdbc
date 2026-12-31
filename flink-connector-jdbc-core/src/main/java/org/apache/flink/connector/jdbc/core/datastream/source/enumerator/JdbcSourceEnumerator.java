@@ -92,7 +92,9 @@ public class JdbcSourceEnumerator
 
     @Override
     public void addReader(int subtaskId) {
-        // this source is purely lazy-pull-based, nothing to do upon registration
+        // A restarted reader may still have a split from its state, and requests another one when
+        // it is done. So forget the request from before the restart.
+        readersWaitingForSplits.remove((Integer) subtaskId);
     }
 
     @Override
@@ -225,8 +227,11 @@ public class JdbcSourceEnumerator
                 && unassigned.isEmpty()
                 && !readersWaitingForSplits.isEmpty()) {
             for (int subtaskId : readersWaitingForSplits) {
-                context.signalNoMoreSplits(subtaskId);
-                LOG.info("No more splits available for subtask {}", subtaskId);
+                // A reader that failed requests a split again after its restart.
+                if (context.registeredReaders().containsKey(subtaskId)) {
+                    context.signalNoMoreSplits(subtaskId);
+                    LOG.info("No more splits available for subtask {}", subtaskId);
+                }
             }
             readersWaitingForSplits.clear();
         }
