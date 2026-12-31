@@ -21,12 +21,14 @@ package org.apache.flink.connector.jdbc.core.datastream.source.enumerator;
 import org.apache.flink.connector.jdbc.core.datastream.source.split.CheckpointedOffset;
 import org.apache.flink.connector.jdbc.core.datastream.source.split.JdbcSourceSplit;
 import org.apache.flink.connector.jdbc.core.datastream.source.split.JdbcSourceSplitSerializer;
+import org.apache.flink.util.StringUtils;
 
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.io.Serializable;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Random;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -56,7 +58,7 @@ class JdbcSourceEnumStateSerializerTest {
             new JdbcSourceEnumStateSerializer(new JdbcSourceSplitSerializer()) {
                 @Override
                 public int getVersion() {
-                    return new Random().nextInt(10) + 1;
+                    return new Random().nextInt(10) + 2;
                 }
             };
 
@@ -83,6 +85,42 @@ class JdbcSourceEnumStateSerializerTest {
         // Test for matched version.
         assertThat(serializer.deserialize(serializer.getVersion(), serializer.serialize(state)))
                 .isEqualTo(state);
+    }
+
+    @Test
+    void testAllSplitsEnumerated() throws IOException {
+        final JdbcSourceEnumeratorState allEnumerated =
+                new JdbcSourceEnumeratorState(
+                        state.getCompletedSplits(),
+                        state.getPendingSplits(),
+                        state.getRemainingSplits(),
+                        null,
+                        true);
+
+        assertThat(
+                        serializer.deserialize(
+                                serializer.getVersion(), serializer.serialize(allEnumerated)))
+                .isEqualTo(allEnumerated)
+                .isNotEqualTo(state);
+    }
+
+    /**
+     * The enumerator state in a savepoint of connector 4.1.0. It had these bytes before the splits
+     * were enumerated as well as after all of them were assigned.
+     */
+    @Test
+    void testDeserializeVersion0() throws IOException {
+        final byte[] savepoint =
+                StringUtils.hexStringToByte("00000000000000000000000000000005aced000570");
+
+        assertThat(serializer.deserialize(0, savepoint))
+                .isEqualTo(
+                        new JdbcSourceEnumeratorState(
+                                Collections.emptyList(),
+                                Collections.emptyList(),
+                                Collections.emptyList(),
+                                null,
+                                false));
     }
 
     static class MockedJdbcSourceEnumState extends JdbcSourceEnumeratorState {

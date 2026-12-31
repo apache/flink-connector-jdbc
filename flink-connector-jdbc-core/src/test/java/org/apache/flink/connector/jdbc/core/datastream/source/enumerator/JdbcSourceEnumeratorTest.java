@@ -20,11 +20,13 @@ package org.apache.flink.connector.jdbc.core.datastream.source.enumerator;
 
 import org.apache.flink.api.connector.source.Boundedness;
 import org.apache.flink.api.connector.source.SplitEnumeratorContext;
+import org.apache.flink.connector.jdbc.JdbcConnectionOptions;
 import org.apache.flink.connector.jdbc.core.datastream.source.enumerator.splitter.PreparedSplitterEnumerator;
 import org.apache.flink.connector.jdbc.core.datastream.source.enumerator.splitter.SplitterEnumerator;
 import org.apache.flink.connector.jdbc.core.datastream.source.split.CheckpointedOffset;
 import org.apache.flink.connector.jdbc.core.datastream.source.split.JdbcSourceSplit;
 import org.apache.flink.connector.jdbc.datasource.connections.JdbcConnectionProvider;
+import org.apache.flink.connector.jdbc.datasource.connections.SimpleJdbcConnectionProvider;
 import org.apache.flink.connector.testutils.source.reader.TestingSplitEnumeratorContext;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -35,9 +37,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Test for {@link
@@ -136,6 +140,63 @@ class JdbcSourceEnumeratorTest {
         context.registeredReaders().remove(0);
         context.triggerAllActions();
         assertThat(context.getSplitAssignments()).containsOnlyKeys(1);
+    }
+
+    @Test
+    void testCloseConnectionProvider() throws Exception {
+        final AtomicBoolean closed = new AtomicBoolean();
+        final JdbcConnectionProvider connectionProvider =
+                new SimpleJdbcConnectionProvider(
+                        new JdbcConnectionOptions.JdbcConnectionOptionsBuilder()
+                                .withUrl("jdbc:none")
+                                .build()) {
+                    @Override
+                    public void closeConnection() {
+                        closed.set(true);
+                        throw new IllegalStateException("No connection");
+                    }
+                };
+        final JdbcSourceEnumerator enumerator =
+                new JdbcSourceEnumerator(
+                        context, new FailingSplitter(), connectionProvider, new ArrayList<>());
+
+        // The failure of the splitter is thrown, that of the provider only logged.
+        assertThatThrownBy(enumerator::close).hasMessage("Splitter failed");
+        assertThat(closed).isTrue();
+    }
+
+    @Test
+    void testFailedEnumerationIsNotCheckpointedAsFinished() throws Exception {
+        final SplitterEnumerator splitter = new FailingSplitter();
+        final JdbcSourceEnumerator enumerator =
+                new JdbcSourceEnumerator(context, splitter, null, new ArrayList<>());
+        enumerator.start();
+        context.triggerAllActions();
+
+        assertThat(splitter.isAllSplitsFinished()).isTrue();
+        assertThat(enumerator.snapshotState(1L).isAllSplitsEnumerated()).isFalse();
+    }
+
+    /** A splitter that says it is finished, although its first enumeration failed. */
+    private static final class FailingSplitter extends PreparedSplitterEnumerator {
+
+        private FailingSplitter() {
+            super("select 1", new Serializable[][] {{0}});
+        }
+
+        @Override
+        public synchronized List<JdbcSourceSplit> enumerateSplits() {
+            if (isAllSplitsFinished()) {
+                return super.enumerateSplits();
+            }
+            super.enumerateSplits();
+            throw new IllegalStateException("Splitter failed");
+        }
+
+        @Override
+        public void close() {
+            throw new IllegalStateException("Splitter failed");
+        }
     }
 
     private static JdbcSourceSplit createRandomSplit() {

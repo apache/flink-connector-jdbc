@@ -30,10 +30,10 @@ import java.util.Properties;
 /**
  * Provides the connection a JDBC source or sink works on.
  *
- * <p>A source copies the provider once per split reader, by Java serialization, so an
- * implementation that wraps a pool or caches credentials gets one independent copy per reader
- * rather than one per subtask. Keep anything that must not be duplicated out of the serialized
- * state.
+ * <p>A source copies the provider once per split reader and once per split enumerator, by Java
+ * serialization, so an implementation that wraps a pool or caches credentials gets an independent
+ * copy for each of them rather than one per subtask. Keep anything that must not be duplicated out
+ * of the serialized state.
  */
 @PublicEvolving
 public interface JdbcConnectionProvider extends Serializable, AutoCloseable {

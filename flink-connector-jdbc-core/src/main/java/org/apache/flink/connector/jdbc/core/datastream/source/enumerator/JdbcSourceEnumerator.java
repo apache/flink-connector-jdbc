@@ -65,15 +65,32 @@ public class JdbcSourceEnumerator
      */
     private Serializable lastHandledSplitterState;
 
+    /**
+     * Whether all splits have been enumerated and handed over to {@link #unassigned} or to a
+     * reader. Kept here instead of in the state of the {@link SplitterEnumerator}, so that it holds
+     * for every implementation. Only touched from the coordinator thread.
+     */
+    private boolean allSplitsHandled;
+
     public JdbcSourceEnumerator(
             SplitEnumeratorContext<JdbcSourceSplit> context,
             SplitterEnumerator splitterEnumerator,
             JdbcConnectionProvider connectionProvider,
             List<JdbcSourceSplit> unassigned) {
+        this(context, splitterEnumerator, connectionProvider, unassigned, false);
+    }
+
+    public JdbcSourceEnumerator(
+            SplitEnumeratorContext<JdbcSourceSplit> context,
+            SplitterEnumerator splitterEnumerator,
+            JdbcConnectionProvider connectionProvider,
+            List<JdbcSourceSplit> unassigned,
+            boolean allSplitsHandled) {
         this.context = Preconditions.checkNotNull(context);
         this.splitterEnumerator = Preconditions.checkNotNull(splitterEnumerator);
         this.unassigned = Preconditions.checkNotNull(unassigned);
         this.connectionProvider = connectionProvider;
+        this.allSplitsHandled = allSplitsHandled;
     }
 
     @Override
@@ -87,7 +104,23 @@ public class JdbcSourceEnumerator
 
     @Override
     public void close() throws IOException {
-        splitterEnumerator.close();
+        try {
+            splitterEnumerator.close();
+        } finally {
+            closeConnectionProvider();
+        }
+    }
+
+    private void closeConnectionProvider() {
+        if (connectionProvider == null) {
+            return;
+        }
+        // The provider is this enumerator's own copy, so it has to be closed here.
+        try {
+            connectionProvider.close();
+        } catch (Exception e) {
+            LOG.warn("Failed to close the connection provider.", e);
+        }
     }
 
     @Override
@@ -139,7 +172,8 @@ public class JdbcSourceEnumerator
                 Collections.emptyList(),
                 Collections.emptyList(),
                 new ArrayList<>(unassigned),
-                lastHandledSplitterState);
+                lastHandledSplitterState,
+                allSplitsHandled);
     }
 
     private Optional<JdbcSourceSplit> getNextSplit() {
@@ -157,12 +191,20 @@ public class JdbcSourceEnumerator
         // committed by its handler, so the commits only stay ordered consistently with the state
         // advances while there is a single enumeration running at a time. callAsync allows
         // concurrent callables, so relying on the completion order would be unsafe.
-        while (asyncCallsPending.get() < 1 && !splitterEnumerator.isAllSplitsFinished()) {
-            asyncCallsPending.incrementAndGet();
-            context.callAsync(this::enumerateSplitsWithState, this::onSplitsDiscovered);
+        while (asyncCallsPending.get() < 1 && !isEnumerationFinished()) {
+            discoverSplits();
         }
 
         signalNoMoreSplitsIfDone();
+    }
+
+    private void discoverSplits() {
+        asyncCallsPending.incrementAndGet();
+        context.callAsync(this::enumerateSplitsWithState, this::onSplitsDiscovered);
+    }
+
+    private boolean isEnumerationFinished() {
+        return allSplitsHandled || splitterEnumerator.isAllSplitsFinished();
     }
 
     /**
@@ -194,12 +236,15 @@ public class JdbcSourceEnumerator
 
         if (result.splits != null && !result.splits.isEmpty()) {
             assignOrBuffer(result.splits);
-            preDiscoverSplits();
-        } else if (!splitterEnumerator.isAllSplitsFinished()) {
-            preDiscoverSplits();
-        } else {
-            signalNoMoreSplitsIfDone();
         }
+
+        // Only set after a successful enumeration, as a splitter can also say it is finished after
+        // a failed one. Read once, as it may finish on its own thread between two reads.
+        allSplitsHandled = splitterEnumerator.isAllSplitsFinished();
+        if (!allSplitsHandled) {
+            discoverSplits();
+        }
+        signalNoMoreSplitsIfDone();
     }
 
     private void assignOrBuffer(List<JdbcSourceSplit> splits) {
@@ -223,7 +268,7 @@ public class JdbcSourceEnumerator
 
     private void signalNoMoreSplitsIfDone() {
         if (asyncCallsPending.get() == 0
-                && splitterEnumerator.isAllSplitsFinished()
+                && isEnumerationFinished()
                 && unassigned.isEmpty()
                 && !readersWaitingForSplits.isEmpty()) {
             for (int subtaskId : readersWaitingForSplits) {
