@@ -104,6 +104,11 @@ public class JdbcSourceEnumStateSerializer
             List<JdbcSourceSplit> completedSplits = deserializeSourceSplits(in);
             List<JdbcSourceSplit> pendingSplits = deserializeSourceSplits(in);
             List<JdbcSourceSplit> remainingSplits = deserializeSourceSplits(in);
+            if (version == VERSION_0) {
+                // After a restore, an earlier version could give a new split the id of one that a
+                // reader still has.
+                remainingSplits.replaceAll(JdbcSourceSplit::withUniqueId);
+            }
             int bytesLen = in.readInt();
             byte[] bytes = new byte[bytesLen];
             in.read(bytes);

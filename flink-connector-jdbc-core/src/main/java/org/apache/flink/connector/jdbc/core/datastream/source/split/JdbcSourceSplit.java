@@ -18,6 +18,7 @@
 
 package org.apache.flink.connector.jdbc.core.datastream.source.split;
 
+import org.apache.flink.annotation.Internal;
 import org.apache.flink.annotation.PublicEvolving;
 import org.apache.flink.api.connector.source.SourceSplit;
 import org.apache.flink.util.Preconditions;
@@ -28,6 +29,7 @@ import java.io.Serializable;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 
 /** JdbcSourceSplit class. */
 @PublicEvolving
@@ -60,6 +62,13 @@ public class JdbcSourceSplit implements SourceSplit, Serializable {
     public JdbcSourceSplit updateWithCheckpointedPosition(
             @Nullable CheckpointedOffset checkpointedOffset) {
         return new JdbcSourceSplit(id, sqlTemplate, parameters, checkpointedOffset);
+    }
+
+    /** Returns a copy with an id that no other split has, as Flink tracks splits by id. */
+    @Internal
+    public JdbcSourceSplit withUniqueId() {
+        return new JdbcSourceSplit(
+                UUID.randomUUID() + "-" + id, sqlTemplate, parameters, checkpointedOffset);
     }
 
     public Optional<CheckpointedOffset> getReaderPositionOptional() {

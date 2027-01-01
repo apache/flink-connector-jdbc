@@ -193,6 +193,50 @@ class JdbcSourceFailoverTest {
         return counted;
     }
 
+    /**
+     * A restore from 4.1.0 state lists splits again that were already listed. Here, two restores
+     * from the same checkpoint list the same splits.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("splitters")
+    void testSplitsListedAgainGetOtherIds(String name, JdbcSourceBuilder<Integer> builder)
+            throws Exception {
+        final JdbcSource<Integer> source = builder.build();
+        final SplitEnumerator<JdbcSourceSplit, JdbcSourceEnumeratorState> enumerator =
+                source.createEnumerator(new ControlledContext());
+        enumerator.start();
+        final byte[] beforeListing =
+                SimpleVersionedSerialization.writeVersionAndSerialize(
+                        source.getEnumeratorCheckpointSerializer(), enumerator.snapshotState(1L));
+
+        final List<JdbcSourceSplit> splits = listSplits(source, beforeListing);
+        final List<JdbcSourceSplit> listedAgain = listSplits(source, beforeListing);
+
+        assertThat(splits).hasSize(RANGES.length);
+        assertThat(listedAgain)
+                .usingRecursiveFieldByFieldElementComparatorIgnoringFields("id")
+                .containsExactlyElementsOf(splits);
+        assertThat(Stream.concat(splits.stream(), listedAgain.stream()))
+                .extracting(JdbcSourceSplit::splitId)
+                .doesNotHaveDuplicates();
+    }
+
+    private static List<JdbcSourceSplit> listSplits(JdbcSource<Integer> source, byte[] checkpoint)
+            throws Exception {
+        final ControlledContext context = new ControlledContext();
+        final SplitEnumerator<JdbcSourceSplit, JdbcSourceEnumeratorState> enumerator =
+                source.restoreEnumerator(
+                        context,
+                        SimpleVersionedSerialization.readVersionAndDeSerialize(
+                                source.getEnumeratorCheckpointSerializer(), checkpoint));
+        enumerator.start();
+        for (int i = 0; i < RANGES.length && !context.callables.isEmpty(); i++) {
+            context.callables.remove(0).run();
+            context.handlers.remove(0).run();
+        }
+        return enumerator.snapshotState(1L).getRemainingSplits();
+    }
+
     @Test
     void testEnumeratorsDoNotShareAConnectionProvider() throws Exception {
         ProviderSplitter.PROVIDERS.clear();
@@ -372,6 +416,15 @@ class JdbcSourceFailoverTest {
                         .computeIfAbsent(assignment.getKey(), ignored -> new ArrayList<>())
                         .add(assignment.getValue());
             }
+            // A restore at a lower parallelism can give any of these splits to the same reader,
+            // which tracks its splits by id.
+            assertThat(
+                            Stream.concat(
+                                    reading.values().stream(),
+                                    enumerator.snapshotState(1L).getRemainingSplits().stream()))
+                    .extracting(JdbcSourceSplit::splitId)
+                    .as("ids of the splits that still have to be read")
+                    .doesNotHaveDuplicates();
         }
 
         private int nextReader() {
@@ -553,12 +606,10 @@ class JdbcSourceFailoverTest {
         public List<JdbcSourceSplit> enumerateSplits() {
             final List<JdbcSourceSplit> splits = new ArrayList<>();
             for (int i = 0; i < splitsPerListing && !isAllSplitsFinished(); i++) {
+                // The interface doesn't say that ids have to be unique across listings or restores.
                 splits.add(
                         new JdbcSourceSplit(
-                                "user-" + position,
-                                SQL,
-                                RANGES[position++],
-                                new CheckpointedOffset()));
+                                "user-" + i, SQL, RANGES[position++], new CheckpointedOffset()));
             }
             return splits;
         }

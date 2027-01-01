@@ -123,6 +123,27 @@ class JdbcSourceEnumStateSerializerTest {
                                 false));
     }
 
+    /** After a restore, connector 4.1.0 could give a new split the id of an earlier one. */
+    @Test
+    void testRemainingSplitsOfVersion0GetNewIds() throws IOException {
+        final JdbcSourceSplit split = new JdbcSourceSplit("1", "select 1", null, null);
+        final byte[] version1 =
+                serializer.serialize(
+                        new JdbcSourceEnumeratorState(
+                                Collections.emptyList(),
+                                Collections.emptyList(),
+                                Arrays.asList(split, split),
+                                null));
+        // Version 1 only added a boolean at the end.
+        final byte[] version0 = Arrays.copyOf(version1, version1.length - 1);
+
+        assertThat(serializer.deserialize(0, version0).getRemainingSplits())
+                .extracting(JdbcSourceSplit::splitId)
+                .hasSize(2)
+                .doesNotContain("1")
+                .doesNotHaveDuplicates();
+    }
+
     static class MockedJdbcSourceEnumState extends JdbcSourceEnumeratorState {
 
         public MockedJdbcSourceEnumState(JdbcSourceEnumeratorState state) {

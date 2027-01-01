@@ -39,6 +39,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 /** JDBC source enumerator. */
 public class JdbcSourceEnumerator
@@ -235,7 +236,12 @@ public class JdbcSourceEnumerator
         lastHandledSplitterState = result.state;
 
         if (result.splits != null && !result.splits.isEmpty()) {
-            assignOrBuffer(result.splits);
+            // After a restore the splitter can give new splits the ids that splits from the
+            // checkpoint still have.
+            assignOrBuffer(
+                    result.splits.stream()
+                            .map(JdbcSourceSplit::withUniqueId)
+                            .collect(Collectors.toList()));
         }
 
         // Only set after a successful enumeration, as a splitter can also say it is finished after
