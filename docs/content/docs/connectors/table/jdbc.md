@@ -417,6 +417,8 @@ The `scan.partition.column` must be a numeric, date, or timestamp column from th
 - `scan.partition.lower-bound`: The smallest value of the first partition.
 - `scan.partition.upper-bound`: The largest value of the last partition.
 
+Each partition is read with one query. After a job restores from a checkpoint or savepoint, a partition that was only partly read at that point is read again from the start, so rows that were already emitted can be emitted again. Without the scan partition options, the whole table is one partition.
+
 ### Lookup Cache
 
 JDBC connector can be used in temporal join as a lookup source (aka. dimension table). Currently, only sync lookup mode is supported.
