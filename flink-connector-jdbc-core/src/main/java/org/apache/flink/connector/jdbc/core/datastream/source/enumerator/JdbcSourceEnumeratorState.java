@@ -39,19 +39,44 @@ public class JdbcSourceEnumeratorState implements Serializable {
 
     private @Nullable final Serializable optionalUserDefinedSplitEnumeratorState;
 
+    private final boolean allSplitsEnumerated;
+
     public JdbcSourceEnumeratorState(
             @Nonnull List<JdbcSourceSplit> completedSplits,
             @Nonnull List<JdbcSourceSplit> pendingSplits,
             @Nonnull List<JdbcSourceSplit> remainingSplits,
             @Nullable Serializable optionalUserDefinedSplitEnumeratorState) {
+        this(
+                completedSplits,
+                pendingSplits,
+                remainingSplits,
+                optionalUserDefinedSplitEnumeratorState,
+                false);
+    }
+
+    public JdbcSourceEnumeratorState(
+            @Nonnull List<JdbcSourceSplit> completedSplits,
+            @Nonnull List<JdbcSourceSplit> pendingSplits,
+            @Nonnull List<JdbcSourceSplit> remainingSplits,
+            @Nullable Serializable optionalUserDefinedSplitEnumeratorState,
+            boolean allSplitsEnumerated) {
         this.completedSplits = Preconditions.checkNotNull(completedSplits);
         this.pendingSplits = Preconditions.checkNotNull(pendingSplits);
         this.remainingSplits = Preconditions.checkNotNull(remainingSplits);
         this.optionalUserDefinedSplitEnumeratorState = optionalUserDefinedSplitEnumeratorState;
+        this.allSplitsEnumerated = allSplitsEnumerated;
     }
 
     public @Nullable Serializable getOptionalUserDefinedSplitEnumeratorState() {
         return optionalUserDefinedSplitEnumeratorState;
+    }
+
+    /**
+     * Whether every split has been enumerated and is either in {@link #getRemainingSplits()} or was
+     * assigned to a reader before the checkpoint, so that a restore must not enumerate again.
+     */
+    public boolean isAllSplitsEnumerated() {
+        return allSplitsEnumerated;
     }
 
     public @Nonnull List<JdbcSourceSplit> getCompletedSplits() {
@@ -80,7 +105,8 @@ public class JdbcSourceEnumeratorState implements Serializable {
                 && Objects.equals(remainingSplits, that.remainingSplits)
                 && Objects.equals(
                         optionalUserDefinedSplitEnumeratorState,
-                        that.optionalUserDefinedSplitEnumeratorState);
+                        that.optionalUserDefinedSplitEnumeratorState)
+                && allSplitsEnumerated == that.allSplitsEnumerated;
     }
 
     @Override
@@ -89,6 +115,7 @@ public class JdbcSourceEnumeratorState implements Serializable {
                 completedSplits,
                 pendingSplits,
                 remainingSplits,
-                optionalUserDefinedSplitEnumeratorState);
+                optionalUserDefinedSplitEnumeratorState,
+                allSplitsEnumerated);
     }
 }

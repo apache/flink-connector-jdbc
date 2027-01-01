@@ -39,7 +39,10 @@ import static org.apache.flink.util.Preconditions.checkArgument;
 public class JdbcSourceEnumStateSerializer
         implements SimpleVersionedSerializer<JdbcSourceEnumeratorState>, Serializable {
 
-    private static final int CURRENT_VERSION = 0;
+    /** Connector 4.1.0 and earlier. Doesn't say whether all splits had been enumerated. */
+    private static final int VERSION_0 = 0;
+
+    private static final int CURRENT_VERSION = 1;
 
     private final JdbcSourceSplitSerializer splitSerializer;
 
@@ -71,6 +74,7 @@ public class JdbcSourceEnumStateSerializer
                             state.getOptionalUserDefinedSplitEnumeratorState());
             out.writeInt(udsBytes.length);
             out.write(udsBytes);
+            out.writeBoolean(state.isAllSplitsEnumerated());
             out.flush();
             return baos.toByteArray();
         } catch (Exception e) {
@@ -92,7 +96,7 @@ public class JdbcSourceEnumStateSerializer
     public JdbcSourceEnumeratorState deserialize(int version, byte[] serialized)
             throws IOException {
 
-        if (version != CURRENT_VERSION) {
+        if (version != CURRENT_VERSION && version != VERSION_0) {
             throw new IOException("Unknown version: " + version);
         }
         try (ByteArrayInputStream bais = new ByteArrayInputStream(serialized);
@@ -103,11 +107,15 @@ public class JdbcSourceEnumStateSerializer
             int bytesLen = in.readInt();
             byte[] bytes = new byte[bytesLen];
             in.read(bytes);
+            // Version 0 looks the same before the first split was enumerated and after the last
+            // one was assigned. Enumerating again can repeat splits, not doing so can lose them.
+            boolean allSplitsEnumerated = version != VERSION_0 && in.readBoolean();
             return new JdbcSourceEnumeratorState(
                     completedSplits,
                     pendingSplits,
                     remainingSplits,
-                    InstantiationUtil.deserializeObject(bytes, getClass().getClassLoader()));
+                    InstantiationUtil.deserializeObject(bytes, getClass().getClassLoader()),
+                    allSplitsEnumerated);
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
