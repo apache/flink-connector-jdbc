@@ -151,7 +151,10 @@ public class JdbcSource<OUT>
     public SplitEnumerator<JdbcSourceSplit, JdbcSourceEnumeratorState> createEnumerator(
             SplitEnumeratorContext<JdbcSourceSplit> enumContext) throws Exception {
         return new JdbcSourceEnumerator(
-                enumContext, splitterEnumerator, connectionProvider, new ArrayList<>());
+                enumContext,
+                copyForEnumerator(splitterEnumerator),
+                copyForEnumerator(connectionProvider),
+                new ArrayList<>());
     }
 
     @Override
@@ -163,9 +166,22 @@ public class JdbcSource<OUT>
                 checkpoint.getOptionalUserDefinedSplitEnumeratorState();
         return new JdbcSourceEnumerator(
                 enumContext,
-                splitterEnumerator.restoreState(optionalUserDefinedSplitEnumeratorState),
-                connectionProvider,
-                checkpoint.getRemainingSplits());
+                copyForEnumerator(splitterEnumerator)
+                        .restoreState(optionalUserDefinedSplitEnumeratorState),
+                copyForEnumerator(connectionProvider),
+                checkpoint.getRemainingSplits(),
+                checkpoint.isAllSplitsEnumerated());
+    }
+
+    /**
+     * Every enumerator works on its own copy, as Flink creates the next one from this same source
+     * after a global failover.
+     *
+     * <p>Copies with the context class loader, which is the user code class loader here. The
+     * object's own class loader may not know the user classes it refers to.
+     */
+    private static <T extends Serializable> T copyForEnumerator(T object) throws Exception {
+        return InstantiationUtil.clone(object, Thread.currentThread().getContextClassLoader());
     }
 
     @Override

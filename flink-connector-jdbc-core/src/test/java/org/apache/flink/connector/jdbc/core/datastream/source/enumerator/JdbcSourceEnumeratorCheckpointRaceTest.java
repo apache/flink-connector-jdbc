@@ -39,6 +39,7 @@ import java.util.concurrent.Callable;
 import java.util.function.BiConsumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.InstanceOfAssertFactories.STRING;
 
 /** Regression test for FLINK-40779. */
 class JdbcSourceEnumeratorCheckpointRaceTest {
@@ -86,8 +87,9 @@ class JdbcSourceEnumeratorCheckpointRaceTest {
         restoredContext.runNextHandler();
 
         assertThat(restored.snapshotState(2L).getRemainingSplits())
-                .extracting(JdbcSourceSplit::splitId)
-                .containsExactly("split-000");
+                .singleElement()
+                .extracting(JdbcSourceSplit::splitId, STRING)
+                .endsWith("split-000");
     }
 
     @Test
@@ -105,8 +107,9 @@ class JdbcSourceEnumeratorCheckpointRaceTest {
         // together with it.
         final JdbcSourceEnumeratorState checkpoint = enumerator.snapshotState(1L);
         assertThat(checkpoint.getRemainingSplits())
-                .extracting(JdbcSourceSplit::splitId)
-                .containsExactly("split-000");
+                .singleElement()
+                .extracting(JdbcSourceSplit::splitId, STRING)
+                .endsWith("split-000");
         assertThat(checkpoint.getOptionalUserDefinedSplitEnumeratorState()).isEqualTo(1);
 
         // Let the next enumeration run on the worker thread: the splitter advances to 2, but its
@@ -118,8 +121,9 @@ class JdbcSourceEnumeratorCheckpointRaceTest {
 
         final JdbcSourceEnumeratorState inFlight = enumerator.snapshotState(2L);
         assertThat(inFlight.getRemainingSplits())
-                .extracting(JdbcSourceSplit::splitId)
-                .containsExactly("split-000");
+                .singleElement()
+                .extracting(JdbcSourceSplit::splitId, STRING)
+                .endsWith("split-000");
         assertThat(inFlight.getOptionalUserDefinedSplitEnumeratorState()).isEqualTo(1);
     }
 

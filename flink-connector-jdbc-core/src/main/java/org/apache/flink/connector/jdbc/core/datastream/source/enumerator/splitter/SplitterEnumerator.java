@@ -26,7 +26,14 @@ import org.apache.flink.connector.jdbc.datasource.connections.JdbcConnectionProv
 import java.io.Serializable;
 import java.util.List;
 
-/** Interface for jdbc sql split enumerator. */
+/**
+ * Interface for jdbc sql split enumerator.
+ *
+ * <p>The source copies the configured instance by Java serialization for every split enumerator it
+ * creates, so an instance never sees the progress of an earlier one. Put what has to survive a
+ * restore in {@link #serializableState()}. {@link #isAllSplitsFinished()} doesn't need to be there,
+ * the source checkpoints that itself.
+ */
 @PublicEvolving
 public interface SplitterEnumerator extends AutoCloseable, Serializable {
 
