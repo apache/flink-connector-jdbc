@@ -21,6 +21,7 @@ package org.apache.flink.connector.jdbc.core.table.source;
 import org.apache.flink.annotation.Internal;
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
 import org.apache.flink.api.connector.source.Boundedness;
+import org.apache.flink.connector.base.DeliveryGuarantee;
 import org.apache.flink.connector.jdbc.core.database.dialect.JdbcDialect;
 import org.apache.flink.connector.jdbc.core.datastream.source.JdbcSource;
 import org.apache.flink.connector.jdbc.core.datastream.source.JdbcSourceBuilder;
@@ -148,7 +149,11 @@ public class JdbcDynamicTableSource
                         .setDBUrl(options.getDbURL())
                         .setUsername(options.getUsername().orElse(null))
                         .setPassword(options.getPassword().orElse(null))
-                        .setAutoCommit(readOptions.getAutoCommit());
+                        .setAutoCommit(readOptions.getAutoCommit())
+                        // With NONE, a restored reader skips the rest of its split. EXACTLY_ONCE
+                        // continues at a row number, which isn't stable without ORDER BY, and needs
+                        // a scrollable ResultSet, which the PostgreSQL driver can't stream.
+                        .setDeliveryGuarantee(DeliveryGuarantee.AT_LEAST_ONCE);
 
         if (readOptions.getFetchSize() != 0) {
             builder.setResultSetFetchSize(readOptions.getFetchSize());

@@ -398,6 +398,8 @@ ON myTopic.key = MyUserTable.id;
 - `scan.partition.lower-bound`：第一个分区的最小值。
 - `scan.partition.upper-bound`：最后一个分区的最大值。
 
+每个分区通过一条查询读取。作业从 checkpoint 或 savepoint 恢复后，创建该 checkpoint 或 savepoint 时只读取了一部分的分区会从头重新读取，因此已经输出过的行可能会再次输出。如果未指定分区扫描参数，则整张表就是一个分区。
+
 <a name="lookup-cache"></a>
 
 ### Lookup Cache
