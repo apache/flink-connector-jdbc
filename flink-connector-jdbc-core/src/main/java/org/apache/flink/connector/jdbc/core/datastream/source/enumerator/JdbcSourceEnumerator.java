@@ -21,6 +21,7 @@ package org.apache.flink.connector.jdbc.core.datastream.source.enumerator;
 import org.apache.flink.api.connector.source.SourceEvent;
 import org.apache.flink.api.connector.source.SplitEnumerator;
 import org.apache.flink.api.connector.source.SplitEnumeratorContext;
+import org.apache.flink.connector.jdbc.core.datastream.source.enumerator.splitter.AbstractDynamicSplitterEnumerator.SplitDiscoveryException;
 import org.apache.flink.connector.jdbc.core.datastream.source.enumerator.splitter.SplitterEnumerator;
 import org.apache.flink.connector.jdbc.core.datastream.source.split.JdbcSourceSplit;
 import org.apache.flink.connector.jdbc.datasource.connections.JdbcConnectionProvider;
@@ -178,22 +179,22 @@ public class JdbcSourceEnumerator
     private void onSplitsDiscovered(EnumerationResult result, Throwable error) {
         asyncCallsPending.decrementAndGet();
         if (error != null) {
+            if (error instanceof SplitDiscoveryException) {
+                throw new RuntimeException("Failed to discover splits.", error);
+            }
             LOG.error("Failed to discover splits.", error);
             preDiscoverSplits();
             return;
         }
 
-        // The splits are now owned by this enumerator (buffered) or by a reader, so the state that
-        // produced them may be included in a checkpoint from here on. Committing it here, on the
-        // coordinator thread, keeps the checkpointed state in sync with the splits that have
-        // actually been handled; preDiscoverSplits keeps at most one enumeration in flight so the
-        // states are always committed in the order they were captured.
-        lastHandledSplitterState = result.state;
-
         if (result.splits != null && !result.splits.isEmpty()) {
             assignOrBuffer(result.splits);
-            preDiscoverSplits();
-        } else if (!splitterEnumerator.isAllSplitsFinished()) {
+        }
+        // The callback and checkpoints share the coordinator thread, so the handled splits and
+        // resulting state are committed together.
+        lastHandledSplitterState = splitterEnumerator.onSplitsIntegrated(result.state);
+
+        if (!splitterEnumerator.isAllSplitsFinished()) {
             preDiscoverSplits();
         } else {
             signalNoMoreSplitsIfDone();

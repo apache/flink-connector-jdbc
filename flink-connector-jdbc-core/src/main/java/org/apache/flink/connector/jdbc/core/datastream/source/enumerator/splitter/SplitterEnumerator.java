@@ -23,6 +23,8 @@ import org.apache.flink.api.connector.source.Boundedness;
 import org.apache.flink.connector.jdbc.core.datastream.source.split.JdbcSourceSplit;
 import org.apache.flink.connector.jdbc.datasource.connections.JdbcConnectionProvider;
 
+import javax.annotation.Nullable;
+
 import java.io.Serializable;
 import java.util.List;
 
@@ -48,6 +50,20 @@ public interface SplitterEnumerator extends AutoCloseable, Serializable {
 
     /** Enumerate the JDBC splits. */
     List<JdbcSourceSplit> enumerateSplits();
+
+    /**
+     * Called on the coordinator after an enumeration result has been assigned or buffered,
+     * including an empty result. Returns the checkpoint state for that result.
+     *
+     * <p>The default returns the worker state unchanged. An implementation that updates its state
+     * here must return the updated checkpoint state. This method must not block the coordinator.
+     *
+     * @param enumeratedState State captured on the worker immediately after enumeration.
+     * @return The state to checkpoint after integrating the result.
+     */
+    default @Nullable Serializable onSplitsIntegrated(@Nullable Serializable enumeratedState) {
+        return enumeratedState;
+    }
 
     /**
      * Get lineage queries for splits.
